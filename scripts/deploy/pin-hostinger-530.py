@@ -19,8 +19,8 @@ def pin(text: str, revision: str, digests: list[str]) -> str:
     for package, count, digest in zip(PACKAGES, COUNTS, digests, strict=True):
         image = PREFIX + package + ":"
         text, matches = re.subn(
-            r'(?m)^(    image: ")' + re.escape(image + "${AETHOS_IMAGE_TAG:-latest}") + r'"$',
-            lambda m: f'{m[1]}{image}{revision}@{digest}"',
+            r'(?m)^    image: "' + re.escape(image + "${AETHOS_IMAGE_TAG:-latest}") + r'"$',
+            f'    image: "{image}{revision}@{digest}"',
             text,
         )
         if matches != count:
