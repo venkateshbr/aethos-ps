@@ -1,0 +1,52 @@
+name: Publish Aethos 530 candidate (no deployment)
+on:
+  push:
+    branches: [release/530-nous-host-candidate]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify source registry manifest
+        run: |
+          python scripts/deploy/gen-registry-compose.py
+          git diff --exit-code -- docker-compose.hostinger.registry.yml
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR for artifact publication only
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s\n' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish exact revision images and render digest pins
+        run: |
+          set -euo pipefail
+          mkdir -p release-530
+          bp() {
+            local name="$1" context="$2" file="$3" repo="ghcr.io/venkateshbr/aethos-ps-$1"
+            local metadata="$RUNNER_TEMP/aethos-$name.json" digest
+            docker buildx build --platform linux/amd64 --push --metadata-file "$metadata" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              -t "$repo:$GITHUB_SHA" -f "$context/$file" "$context" >&2
+            digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$metadata")"
+            docker buildx imagetools inspect "$repo@$digest" >&2
+            printf '%s\n' "$digest"
+          }
+          api="$(bp api backend Dockerfile)"
+          frontend="$(bp frontend frontend Dockerfile.prod)"
+          timesheet="$(bp timesheet frontend Dockerfile.timesheet.prod)"
+          python scripts/deploy/pin-hostinger-530.py docker-compose.hostinger.registry.yml \
+            "$GITHUB_SHA" "$api" "$frontend" "$timesheet" > release-530/compose.registry.pinned.yml
+          printf '%s\n' "$GITHUB_SHA" > release-530/revision.txt
+          docker compose --env-file /dev/null --profile worker --profile migrate \
+            -f release-530/compose.registry.pinned.yml config --quiet
+          (cd release-530 && sha256sum compose.registry.pinned.yml revision.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aethos-530-${{ github.sha }}
+          path: release-530/
+          if-no-files-found: error

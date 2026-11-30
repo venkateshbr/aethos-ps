@@ -322,7 +322,9 @@ def docker_endpoint(approved: ApprovedAPI) -> tuple[int, str, str]:
     endpoint = settings["Networks"][_BRIDGE.name]
     if not (
         cid == approved.container_id and image == approved.image_id
-        and reference == f"{API_IMAGE}:{approved.release}"
+        # The release artifact uses tag@digest. The approved local image ID
+        # above is still required; operators verify its registry provenance.
+        and re.fullmatch(rf"{re.escape(API_IMAGE)}:{approved.release}(?:@sha256:[0-9a-f]{{64}})?", reference)
         and (project, service, oneoff) == (API_PROJECT, "api", "False")
         and state["Status"] == "running" and state["Running"] is True
         and state["Paused"] is False and state["Restarting"] is False

@@ -36,6 +36,8 @@ permissions:
 
 jobs:
   deploy:
+    # This review branch is distributed only as a digest-pinned artifact.
+    if: github.ref != 'refs/heads/release/530-nous-host-candidate'
     name: Build, push to GHCR, and deploy via clone
     runs-on: ubuntu-latest
     environment: production

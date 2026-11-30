@@ -231,6 +231,13 @@ def test_real_precheck_reads_kernel_and_docker_contract(host_commands):
     assert host.start_check() == INGRESS
 
 
+def test_precheck_accepts_digest_pinned_release(host_commands):
+    fixtures, _ = host_commands
+    fixtures[INSPECT][2] += "@sha256:" + "a" * 64
+    host.prepare()
+    assert host.start_check() == INGRESS
+
+
 @pytest.mark.parametrize("change", [
     {"EnableIPv6": True}, {"Internal": False}, {"IPAM": None}, {"Options": {}},
     {"Options": {"com.docker.network.bridge.name": "br-aethos-nous",
