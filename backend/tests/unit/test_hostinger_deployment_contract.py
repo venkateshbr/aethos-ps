@@ -70,6 +70,38 @@ def test_linked_docker_preflight_cannot_bypass_cutover_gates() -> None:
     assert "ATLAS_AI_RUNTIME=aethos_basic" not in preflight
 
 
+def _runtime_operations_section(number: int) -> str:
+    doc = _REPO_ROOT / "docs" / "infra" / "HERMES_RUNTIME_OPERATIONS.md"
+    return re.split(r"\n## ", doc.read_text(encoding="utf-8").split(f"\n## {number}. ", 1)[1])[0]
+
+
+def test_runtime_verification_scopes_tenant_change_to_a_local_fixture() -> None:
+    verification = _runtime_operations_section(4)
+    deliberate_test = next(line for line in verification.splitlines() if "**Deliberate test" in line)
+    assert "disposable local fixture only" in deliberate_test
+    assert "[local Hermes testing](LOCAL_HERMES_TESTING.md)" in verification
+    assert "separate Part B approval" in verification
+    assert "](HERMES_530_CUTOVER.md#b-separate-live-endpoint-admission-interactive-only)" in verification
+    assert "`aethos-nous`" not in verification
+
+
+@pytest.mark.parametrize(
+    "legacy_instruction",
+    ["host.docker.internal", "<docker-host-gateway>", "compare both env values", "restart both"],
+)
+def test_runtime_troubleshooting_retires_legacy_production_steps(legacy_instruction: str) -> None:
+    assert legacy_instruction not in _runtime_operations_section(8).lower()
+
+
+def test_runtime_troubleshooting_routes_to_read_only_redacted_checkpoint() -> None:
+    troubleshooting = _runtime_operations_section(8)
+    assert "read-only" in troubleshooting
+    assert "redacted" in troubleshooting
+    assert "approved incident process" in troubleshooting
+    assert "](HERMES_530_CUTOVER.md#read-only-manager-checkpoint--hold-until-reconciled)" in troubleshooting
+    assert "```" not in troubleshooting
+
+
 def _hostinger_services() -> dict:
     compose = yaml.safe_load(_HOSTINGER_COMPOSE.read_text(encoding="utf-8"))
     return compose["services"]

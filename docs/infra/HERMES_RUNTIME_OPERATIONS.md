@@ -104,12 +104,16 @@ the approved incident process.
 ## 4. Verifying which runtime answered
 
 Fallback is silent by design, so "Hermes is configured" is not evidence that Hermes answered.
+For production, use only existing, authorized read-only evidence while #530 is
+on HOLD. Do not change a production tenant's response order or send a new test
+turn from this guide. Live #530 acceptance requires separate Part B approval
+and follows the [guarded acceptance sequence](HERMES_530_CUTOVER.md#b-separate-live-endpoint-admission-interactive-only).
 
 - **Per turn**: `agent_runs` row for the thread — agent name `nous_hermes_runtime` means the Hermes adapter ran; `copilot_agent` means Basic. A Hermes turn that fell back produces a Basic row.
 - **Router short-circuit**: the API logs `atlas_semantic_response_used` when the deterministic path answered; no runtime row means no model was called at all.
-- **Profile process**: the host process-manager logs for `aethos-nous` should show the MCP tool calls for the turn.
+- **Profile process**: for #530, correlate redacted evidence from the dedicated runtime with the API and broker records. A legacy shared-profile log is not evidence for the dedicated path.
 - **Broker**: `atlas_tool_sessions` gains one row per Hermes turn (see §6 — these are never pruned today, #536).
-- **Deliberate test**: temporarily set the tenant's response order to `atlas_runtime` only and ask a long-tail question (see `docs/infra/LOCAL_HERMES_TESTING.md`).
+- **Deliberate test — disposable local fixture only**: temporarily set the fixture tenant's response order to `atlas_runtime` only and ask a long-tail question. See [local Hermes testing](LOCAL_HERMES_TESTING.md).
 
 There is currently **no runtime badge in the Nous UI and no Hermes check in `/health/ready`** (#530).
 
@@ -184,18 +188,26 @@ answer ──👎/edit──> correction (+intent, runtime, trace)
 
 ---
 
-## 8. Troubleshooting
+## 8. Troubleshooting — read-only while #530 is on HOLD
 
-| Symptom | Likely cause | Check |
-|---|---|---|
-| Answers look canned, no Hermes logs | Router answered (stage 1) | API log `atlas_semantic_response_used`; raise `atlas_semantic_threshold` or reorder |
-| Every turn is Basic although runtime is `hermes_agent` | Hermes unreachable or key mismatch → silent fallback | Host: `curl -H "Authorization: Bearer ***" http://<docker-host-gateway>:8643/health`; api container: `curl -H "Authorization: Bearer ***" http://host.docker.internal:8643/health` |
-| Hermes answers then stops mid-sentence | Output-safety tail leak truncation | `atlas_runtime` safety patterns; #532 replaces silent truncation with a visible notice |
-| Tool calls 401 | `AETHOS_HERMES_TOOL_TOKEN` differs between api and the `aethos-nous` profile | Compare both env values; restart both |
-| Tool calls 400 "invalid context" | Session token expired (15 min) or mangled by a weak model | `atlas_tool_sessions` row; consider a stronger `model.default` |
-| Hermes returns nothing on tool-heavy prompts | Free-tier token quota | `config.yaml` `model.default` must be a paid model; see `LOCAL_HERMES_TESTING.md` |
-| Circuit breaker keeps opening | Provider errors or timeouts | Breaker is in-process per worker (#536); check Hermes logs for provider 429s |
-| `atlas_tool_sessions` growing unbounded | No pruning job | #536; safe to delete rows with `expires_at < now()` |
+Use only redacted status from existing, authorized telemetry. Record timestamps,
+build identity and status or error classes; do not post raw logs, request bodies,
+session tokens, bearer values or environment contents. Do not probe the legacy
+shared gateway, start or restart any runtime profile, recreate the API, change
+settings or credentials, or delete data as a diagnostic.
+
+| Symptom | Read-only evidence to correlate |
+|---|---|
+| Answers look canned or every turn is Basic | Use §4 to distinguish a router short-circuit (`atlas_semantic_response_used`) from a fallback. Neither is evidence that the dedicated runtime is reachable. |
+| Broker 401 or 400 "invalid context" | Record the broker status and time and correlate with the existing API/runtime record. A 401 is not proof of a credential mismatch. For a 400, review only redacted session status or expiry metadata, never the token. |
+| Truncated answer, timeout or open circuit breaker | Correlate redacted safety or timeout classifications and provider status codes where available (#532, #536). |
+| `atlas_tool_sessions` growing unbounded | Report aggregate growth via #536; do not delete rows from this guide. |
+
+If evidence is missing or inconsistent, keep the hold and escalate through the
+[guarded read-only Manager checkpoint](HERMES_530_CUTOVER.md#read-only-manager-checkpoint--hold-until-reconciled).
+Suspected credential exposure goes through the approved incident process, not an
+ad hoc repair. This section does not authorize a rollout, rollback or listener
+admission.
 
 ---
 
