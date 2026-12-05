@@ -21,6 +21,31 @@ _BACKEND_DOCKERFILE = _REPO_ROOT / "backend" / "Dockerfile"
 _HOSTINGER_DEPLOY_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "deploy-hostinger.yml"
 
 
+@pytest.mark.parametrize(
+    "doc,section,target",
+    [
+        ("infra/HOSTINGER_DEPLOYMENT.md", "Manual SSH Preflight", "HERMES_530_CUTOVER.md"),
+        ("infra/HOSTINGER_DEPLOYMENT.md", "GitHub Action Deploy", "HERMES_530_CUTOVER.md"),
+        ("infra/HOSTINGER_DEPLOYMENT.md", "Hostinger API diagnostics", "HERMES_530_CUTOVER.md"),
+        ("infra/HOSTINGER_DEPLOYMENT.md", "Historical registry deploy", "HERMES_530_CUTOVER.md"),
+        ("infra/HERMES_RUNTIME_OPERATIONS.md", "3. Enabling Hermes", "HERMES_530_CUTOVER.md"),
+        ("team/RUNBOOK.md", "Deployment", "../infra/HERMES_530_CUTOVER.md"),
+    ],
+)
+def test_old_deployment_entry_points_route_to_guarded_runbook(
+    doc: str, section: str, target: str
+) -> None:
+    path = _REPO_ROOT / "docs" / doc
+    text = path.read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(section)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert match is not None
+    body = match.group(1)
+    assert f"]({target})" in body
+    assert (path.parent / target).is_file()
+    if section != "Manual SSH Preflight":
+        assert "```" not in body
+
+
 def _hostinger_services() -> dict:
     compose = yaml.safe_load(_HOSTINGER_COMPOSE.read_text(encoding="utf-8"))
     return compose["services"]

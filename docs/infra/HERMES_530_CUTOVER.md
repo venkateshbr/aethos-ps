@@ -2,6 +2,30 @@
 
 No Telegram, team gateway, transient loopback QA, database migrations, or legacy listener changes. Do not merge or dispatch the ordinary tag-based Hostinger workflow for this rollout. Part A keeps 8643 denied; Part B starts the dedicated listener and grants exactly one endpoint. These require separate recorded owner approvals. Stop on drift, never continue as a batch script.
 
+## Read-only Manager checkpoint — HOLD until reconciled
+
+Have an already-authorized operator use documented hPanel Docker Manager views
+or [documented Manager GETs](https://github.com/hostinger/api-php-sdk/blob/main/docs/Api/VPSDockerManagerApi.md).
+Verify the exact VPS, existing Manager project and container identities against
+an independent scoped host inventory before any separately authorized,
+secret-bearing project contents read. Share only sanitized identity/source
+statuses. Treat absent, redacted or incomplete source readback as unavailable.
+The [SSH preflight](HOSTINGER_DEPLOYMENT.md#manual-ssh-preflight-existing-aethos-ps-project)
+is status-only: it cannot establish Manager ownership, recover inputs, apply or
+roll back. Do not dispatch the ordinary or credential-consuming workflow, send
+a raw deployment POST, publish private source, use a laptop `.env`, or recreate
+a missing workdir or a parallel project.
+
+Before Part A, privately recover and seal the authoritative ordered Compose
+and env inputs, profiles, project directory, storage and network identities for
+both directions. If unavailable, stop and escalate via approved owner backup
+or Hostinger support. Rehearse digest-pinned apply, rollback and a follow-on
+Manager Update without migrations on a disposable nonproduction project with
+the same Manager version and mode. Prove preservation of the same project,
+inputs, resources and running digests. A matching GET is not that proof.
+Require separate recorded owner authorization before Part A, and again before
+Part B. Do not improvise a rollback if its authoritative inputs are missing.
+
 ## Release and rollback checkpoint (before any change)
 
 Download the exact-head artifact, then `sha256sum -c SHA256SUMS` beside it. Confirm `revision.txt` matches the approved SHA and CI, and `docker compose --env-file /dev/null --profile worker -f compose.registry.pinned.yml config --images` shows only three approved `tag@sha256` references. Verify each GHCR digest and linux/amd64 image, its OCI revision, and the mapping to the local image ID after approved pull. The published artifact is derived from `docker-compose.hostinger.registry.yml`, not a raw Hostinger URL; do not feed it to a manager path that drops env interpolation. Never dump production Compose config or an env file. Verify with allowlisted readbacks only.
