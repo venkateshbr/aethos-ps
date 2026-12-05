@@ -105,7 +105,25 @@ class PreflightTest(unittest.TestCase):
         with patch.object(preflight, 'BASELINE_COMPOSE_SHA256', sha256(content.encode()).hexdigest()):
             self.assertEqual(self.run_check(self.proof)['source'], 'compose_bytes_match')
 
-    def test_main_logs_only_statuses_and_swalls_provider_errors(self):
+    def test_main_success_outputs_only_fixed_status_values(self):
+        with (patch.dict(preflight.os.environ, {
+                  'HOSTINGER_API_KEY': 'TOKEN_CANARY',
+                  'HOSTINGER_PREFLIGHT_INVENTORY': json.dumps(self.proof),
+              }, clear=True),
+              patch.object(preflight, 'get_json', side_effect=lambda _, path: self.responses[path]),
+              contextlib.redirect_stdout(io.StringIO()) as output,
+              contextlib.redirect_stderr(io.StringIO()) as errors):
+            self.assertEqual(preflight.main(), 0)
+        self.assertEqual(json.loads(output.getvalue()), self.run_check(self.proof))
+        self.assertEqual(len(output.getvalue().splitlines()), 1)
+        self.assertEqual(errors.getvalue(), '')
+
+    def test_host_mismatch_uses_full_id_when_supplied(self):
+        self.proof['running'] = {'a' * 12 + 'c' * 52: 'registry/example:v1'}
+        self.assertEqual(self.run_check(self.proof)['host_running_and_path'], 'mismatch')
+        self.assertNotIn(preflight.CONTENTS, self.calls)
+
+    def test_main_logs_only_statuses_and_suppresses_provider_errors(self):
         with (patch.dict(preflight.os.environ, {'HOSTINGER_API_KEY': 'TOKEN_CANARY'}, clear=True),
               patch.object(preflight, 'get_json', side_effect=OSError('PRIVATE_CANARY')),
               contextlib.redirect_stdout(io.StringIO()) as output,
@@ -120,7 +138,7 @@ class TransportTest(unittest.TestCase):
     def test_get_fixed_tls_origin_no_body(self):
         with patch.object(preflight.http.client, 'HTTPSConnection') as connection:
             client = connection.return_value
-            response = client.getresponse.return_value
+            response = client.getresponse.return_value.__enter__.return_value
             response.status = 200
             response.read.return_value = b'{"id":1695814}'
             self.assertEqual(preflight.get_json('fixture-token', preflight.VM), {'id': 1695814})
@@ -136,7 +154,7 @@ class TransportTest(unittest.TestCase):
         for status in (301, 302, 303, 307, 308, 401, 403, 404, 429, 500):
             with self.subTest(status=status), patch.object(preflight.http.client, 'HTTPSConnection') as conn:
                 client = conn.return_value
-                response = client.getresponse.return_value
+                response = client.getresponse.return_value.__enter__.return_value
                 response.status = status
                 with self.assertRaises(ValueError):
                     preflight.get_json('fixture-token', preflight.VM)
@@ -154,7 +172,7 @@ class TransportTest(unittest.TestCase):
     def test_bad_json_duplicate_keys_and_size_limit(self):
         for data in (b'not json', b'{"id":1,"id":2}', b'{"id":NaN}', b'z' * (preflight.MAX_BYTES + 1)):
             with patch.object(preflight.http.client, 'HTTPSConnection') as conn:
-                response = conn.return_value.getresponse.return_value
+                response = conn.return_value.getresponse.return_value.__enter__.return_value
                 response.status = 200
                 response.read.return_value = data
                 with self.assertRaises(ValueError):
