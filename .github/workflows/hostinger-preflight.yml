@@ -1,0 +1,39 @@
+name: Hostinger read-only preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostinger-readonly-preflight
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'venkateshbr/aethos-ps' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 3
+    steps:
+      - name: Require separately reviewed revision and normal logging
+        env:
+          REVIEWED_SHA: ${{ vars.HOSTINGER_PREFLIGHT_REVIEWED_SHA }}
+        shell: bash
+        run: |
+          if [[ ${RUNNER_DEBUG:-} == 1 || ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ || "$REVIEWED_SHA" != "$GITHUB_SHA" ]]; then
+            printf '%s\n' 'Preflight disabled: reviewed revision or logging gate not satisfied.'
+            exit 1
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deploy/hostinger_preflight.py
+          sparse-checkout-cone-mode: false
+      - name: Inspect approved project (GET only)
+        env:
+          HOSTINGER_API_KEY: ${{ secrets.HOSTINGER_API_KEY }}
+          HOSTINGER_PREFLIGHT_INVENTORY: ${{ secrets.HOSTINGER_PREFLIGHT_INVENTORY }}
+        run: python3 -IB scripts/deploy/hostinger_preflight.py
