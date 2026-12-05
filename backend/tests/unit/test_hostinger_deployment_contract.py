@@ -46,6 +46,30 @@ def test_old_deployment_entry_points_route_to_guarded_runbook(
         assert "```" not in body
 
 
+def test_linked_docker_preflight_cannot_bypass_cutover_gates() -> None:
+    infra = _REPO_ROOT / "docs" / "infra"
+    runtime_guide = (infra / "HERMES_RUNTIME_OPERATIONS.md").read_text(encoding="utf-8")
+    rollout = runtime_guide.split("\n## 3. ", 1)[1].split("\n## 4. ", 1)[0]
+    link = re.search(
+        r"\((HERMES_DOCKER_PREFLIGHT\.md)#offline-validation-no-running-containers-touched\)",
+        rollout,
+    )
+    assert link is not None, "The runtime guide must link to offline validation, not staging"
+    preflight = (infra / link[1]).read_text(encoding="utf-8")
+    assert "## Offline validation (no running containers touched)" in preflight
+    for section in (
+        "a-closed-to-closed-host-migration-and-app-rollout-interactive-only",
+        "b-separate-live-endpoint-admission-interactive-only",
+        "abort--exact-rollback",
+    ):
+        assert f"](HERMES_530_CUTOVER.md#{section})" in preflight
+    assert "keep the effective hard-false startup hold intact throughout Part A" in preflight
+    assert "only in separately approved Part B" in preflight
+    assert "exact same-Manager rollback" in preflight
+    assert "### Separately approved host staging and live activation" not in preflight
+    assert "ATLAS_AI_RUNTIME=aethos_basic" not in preflight
+
+
 def _hostinger_services() -> dict:
     compose = yaml.safe_load(_HOSTINGER_COMPOSE.read_text(encoding="utf-8"))
     return compose["services"]

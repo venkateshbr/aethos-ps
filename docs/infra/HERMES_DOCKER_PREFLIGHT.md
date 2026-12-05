@@ -1,6 +1,26 @@
 # Hostinger: dedicated Hermes Docker preflight (#530)
 
-This stages the API path and the host guard for review. Do not apply either Compose file or run the live probe as part of offline validation. Nothing here grants permission to install or restart host services, change firewall rules, cut over chat traffic, or deploy. The existing runtime default, router order, fallback default, and tenant settings are unchanged.
+This is an offline validation and design reference, not a staging or recovery
+runbook. The former PR #593 host staging, activation, live probe and Basic-only
+recovery instructions are retired for #530. Do not apply either Compose file or
+run a live probe from this page.
+
+## Production changes — use the guarded #530 sequence
+
+- [Part A: closed host migration and app rollout](HERMES_530_CUTOVER.md#a-closed-to-closed-host-migration-and-app-rollout-interactive-only):
+  keep the effective hard-false startup hold intact throughout Part A. Both
+  Aethos listeners stay stopped and disabled, and TCP 8643 remains denied in
+  both IP families. Do not install or load the runtime drop-in in Part A; its
+  `ExecStartPre=` reset overrides the hard hold. Disabled alone is not a hold.
+- [Part B: separate listener admission](HERMES_530_CUTOVER.md#b-separate-live-endpoint-admission-interactive-only):
+  replace the hold with the reviewed runtime drop-in only in separately approved Part B,
+  after independent verification of the admission gates. Part A approval is
+  not Part B approval.
+- [Abort and exact rollback](HERMES_530_CUTOVER.md#abort--exact-rollback):
+  require rehearsed, no-migration, exact same-Manager rollback of the existing
+  project using the saved ordered Compose/env inputs, profiles, workdir,
+  resource identities and pinned baseline digests. If this cannot be proven,
+  stop before rollout. Switching to Basic is not rollback.
 
 ## Identity contract for Sthira and Prahari
 
@@ -36,29 +56,10 @@ done
 
 Do not run unfiltered `docker compose config` with live env files. Contract tests check both variants; the probe tests use an ephemeral loopback HTTP fixture and fake credentials, including rejected auth, upstream errors, redirect refusal, and bad output. This is not a Docker data-path, listener, login, provider, or ERP acceptance result.
 
-### Host guard and startup interlock (PR #593)
+### Host guard and startup interlock design (PR #593; not installation steps)
 
 The boot unit installs a closed `inet aethos_hermes_530` INPUT table (priority `-10`, before the conventional filter chain) and an empty `bridge aethos_hermes_530` INPUT chain. Both tables are replaced in one nft transaction. In the closed state all TCP `8643` is dropped in both IP families. An `ACCEPT` in the legacy filter chain cannot undo this table's `DROP`. Conversely, a scoped `ACCEPT` here cannot override the legacy IPv4 drop: the helper inserts a single tagged exact permit at the head of iptables-nft INPUT while the nft policy is still closed. No unrelated rule is modified.
 
 The drop-in requires closed-table readback and fresh Docker/IPAM/host/legacy/port evidence before `ExecStart`. The exact approved container must be the sole dedicated-network member, running and not paused/restarting, with the approved release tag and immutable local image ID. Docker network and container snapshots must agree on network/endpoint IDs, address and MAC. The controller checks the PID's network namespace against Docker's sandbox, the connected route/source, and reciprocal veth indices between that namespace and the sole Linux bridge port. `ExecStartPost` verifies the exact socket and systemd main PID, and rechecks identity before and after opening. The bridge-family INPUT rules require the physical veth's ifindex, name and source MAC for listener traffic; the inet-family rules additionally require bridge ifindex/name, source `.2`, and both original and current destination `.1:8643`. There is no established-session exception. Removing the veth fences packets immediately, without waiting for a Docker event or poll. A replacement on the same bridge and IP does not inherit the permit. `ExecStopPost` restores the deny and removes only the exact tagged compatibility permit. Stopping/restarting the guard or Docker stops the listener through `BindsTo`; the guard unit does not start the listener. Before any planned API recreation or endpoint change, stop the listener, revoke the approval and verify closed readback; after an unexpected identity change, do the same before investigating. No automatic readmission. Do not reuse interface indices administratively, graft the approved veth into a different namespace, attach alternate members, or allow external firewall modifications while open. The guard does not defend against privileged host/Docker operators or replace listener authentication.
 
 From the repository root, on a Linux test host with `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`, run `python3 -I -B integrations/hermes/host/test_guard_netns.py`. The suite creates disposable network namespaces and runs the actual nft/iptables code against synthetic legacy rules. No server is started: a reset on the permitted path proves it reached local socket lookup; a timeout on denied paths proves it did not. The same-bridge replacement keeps the address, MAC and veth name but gets a new ifindex and remains denied. This does not prove the live Docker path, systemd boot, BPF enforcement, Hermes authentication, or app behavior.
-
-### Separately approved host staging and live activation
-
-1. Keep PR #593 draft until reviewers decide otherwise. Before even deny-only installation, have Sthira and Prahari approve the exact head, the reserved CIDR (including Docker/host/VPC/VPN overlap), firewalls and Docker backend, effective units/cgroup v2 socket-bind enforcement, and the rollback. Record the pre-change dedicated unit files, enablement, listeners and INPUT order for both families without recording secrets. Verify neither service nor any proxy publishes port `8643`. Do not touch the team gateway or change application routing.
-2. Only in the approved maintenance window, with both Aethos listeners stopped/disabled, stage the root-owned controller at `/opt/aethos-hermes-runtime/hermes_listener_guard.py` (`0644`), the guard unit at `/etc/systemd/system/aethos-hermes-port-guard.service`, and the drop-in at `/etc/systemd/system/aethos-hermes-runtime.service.d/90-host-guard.conf` (both `0644`). Verify the combined effective units with `systemd-analyze verify`, including any local overrides. Reload systemd and enable/start **only** `aethos-hermes-port-guard.service`. Verify the table has only `tcp dport 8643 counter drop` in its INPUT chain, no tagged INPUT permit and no listener. Keep the dedicated listener disabled. An expected failed start (if separately authorized to test the interlock) must stop at `ExecStartPre` without executing Hermes. Never test by slipping in a temporary approval file on the host.
-3. Keep closed while the later reviewed release is deployed and verified. Require independent evidence of #594/#529 enforcement on the deployed production SHA. Verify public and direct readiness SHA, the reviewed registry manifest digest and corresponding local API image ID, Compose service/endpoint/route, and absence of publication, forwarding, translation or proxy paths (including host OUTPUT NAT). Readiness is not Hermes inference evidence. If the separately reviewed deny-only bundle is installed, its different table/startup hold must not be removed piecemeal; obtain approval for a deny-to-deny migration while both listeners are stopped. Never open with two guard owners or on deny-only approval.
-4. Only after recorded live firewall signoff and explicit owner authorization to start: provision `/etc/aethos-hermes-runtime/host-guard.approved` (`root:root`, `0600`, regular file in the root-controlled directory) with exactly six newline-terminated ASCII lines, no whitespace or comments: (1) lowercase SHA-256 of installed controller bytes, (2) deployed 40-hex release commit, (3) immutable local image ID as `sha256:` plus 64 hex, (4) full 64-hex container ID, (5) full 64-hex Docker network ID, (6) full 64-hex endpoint ID. Record the verified registry digest and unit/drop-in hashes with the approval. The approval cannot be reused across endpoint or release changes. Do not generate it from whatever happens to be attached. Start only the approved runtime, not the legacy listener, and do not enable it by default.
-5. Collect exact `ss` bind/PID, both nft INPUT tables and iptables order, and allowed/denied path evidence. Repeat after separately authorized Docker/host restart and API recreation with fresh approval. Do not switch traffic based on successful boot alone.
-
-## Later live gate — only after separate operator approval
-
-Do not lend `.2` to a probe or QA container. In separately authorized live verification from the actual approved API, show that `/v1/responses` rejects missing and invalid bearer credentials and that the valid bearer yields a verified inference result with no fallback. Use safe inputs, no secrets on argv or in logs, and correlate the exact provider and service logs. Before any listener start, independently verify installed auth precedence and exercise the installed handler and its key checks in process with synthetic credentials and stubbed downstream (no sockets). This is distinct from live inference and from an authenticated, read-only app/ERP turn, which remains a separate rollout gate. No QA fixture or live auth exercise is part of this change.
-
-## Rollback (not performed by this task)
-
-- **Before deploy:** stop at the failed gate and discard the staging changes if needed. Leave the host guard closed; never re-enable shared access as a workaround.
-- **If a later approved rollout fails:** restore the recorded last-known-good Compose revision, image SHA and runtime env via the approved release path. For Basic-only recovery set `ATLAS_AI_RUNTIME=aethos_basic` and account for explicit tenant Hermes overrides (they take precedence). Apply the rollback through the API release configuration, not a restart that would retain stale env. Verify `/health/ready` and its build SHA, loopback broker/nginx access and a known-safe Basic turn. No database rollback is required by this change.
-- **Review-branch rollback:** revert the host-guard commit on the existing PR branch. No host rollback is needed for offline validation.
-- **If a later authorized host guard deployment fails:** halt cutover. Stop and disable only `aethos-hermes-runtime.service` and verify no process is listening on TCP `8643` (IPv4 or IPv6). Remove the approval file. Run the installed controller's `close` action and verify the closed inet INPUT table and absence of the tagged IPv4 permit. Keep the deny-only guard enabled so the closed state survives reboot. Restore only the reviewed dedicated listener drop-in changes from the pre-change record; keep the listener disabled, reload units after approved edits, and verify unaffected rules/services. If close or readback fails, keep the listener off and escalate; do not delete the deny table, flush/restore the shared firewall, reinstate broad permits, start the legacy listener, or touch the team gateway. Remove the bridge only if unused and separately approved. Do not restart until exact bind and both effective firewall paths are reverified under fresh approval.

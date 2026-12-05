@@ -96,9 +96,10 @@ recipes are non-operational for #530. Do not use them, change production env
 or credentials as a diagnostic, or treat switching to Basic as exact rollback.
 Use the [guarded #530 cutover runbook](HERMES_530_CUTOVER.md) for existing-Manager
 reconciliation, closed rollout/rollback and separate listener admission.
-The [dedicated Docker preflight](HERMES_DOCKER_PREFLIGHT.md) is supporting
-reference, not authorization. Handle urgent credential revocation separately
-through the approved incident process.
+The [dedicated Docker preflight](HERMES_DOCKER_PREFLIGHT.md#offline-validation-no-running-containers-touched)
+is for offline validation and design reference only, not host staging,
+activation or rollback. Handle urgent credential revocation separately through
+the approved incident process.
 
 ## 4. Verifying which runtime answered
 
