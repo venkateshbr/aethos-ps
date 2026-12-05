@@ -22,7 +22,7 @@ Bring up any conflict with the plan to the Founder before writing code.
 - **Payments**: Stripe — SaaS subscriptions + Stripe Connect (Standard) + Payment Links + Stripe Tax
 - **Email**: Resend
 - **Cache / queue**: None — queue lives in Supabase Postgres via Procrastinate
-- **Deploy**: Hostinger VPS · Docker Compose (`docker-compose.hostinger*.yml`) · Traefik TLS edge · nginx web/timesheet proxies · private FastAPI, worker and optional Hermes containers · Supabase managed. Deploy via `.github/workflows/deploy-hostinger.yml` (see `docs/infra/HOSTINGER_DEPLOYMENT.md`). `infra/vercel` and `infra/cloudrun` are unused legacy.
+- **Deploy**: Hostinger VPS · Docker Compose (`docker-compose.hostinger*.yml`) · Traefik TLS edge · nginx web/timesheet proxies · private FastAPI, worker and optional Hermes containers · Supabase managed. For #530, see the [guarded cutover runbook](docs/infra/HERMES_530_CUTOVER.md); do not dispatch the ordinary deploy workflow. `infra/vercel` and `infra/cloudrun` are unused legacy.
 
 ## Launch Markets (day 1)
 US · UK · Singapore · India · Australia. Multi-currency (USD/GBP/SGD/INR/AUD), per-market tax seed, Stripe Connect available in all 5.

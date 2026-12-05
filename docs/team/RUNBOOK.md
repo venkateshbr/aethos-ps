@@ -5,9 +5,9 @@
 
 ## Production topology (Hostinger — current)
 
-> Updated 2026-09-03 (#491). The Vercel / Cloud Run sections that used to live
-> here described a topology that was never deployed; the authoritative deploy
-> and rollback procedure is [`docs/infra/HOSTINGER_DEPLOYMENT.md`](../infra/HOSTINGER_DEPLOYMENT.md).
+> For #530, the [guarded cutover runbook](../infra/HERMES_530_CUTOVER.md)
+> governs rollout and rollback. The [Hostinger reference](../infra/HOSTINGER_DEPLOYMENT.md)
+> describes topology and read-only checks.
 
 | Surface | Provider | Notes |
 | --- | --- | --- |
@@ -25,7 +25,7 @@
 
 Compose files: `docker-compose.hostinger.yml` (build from source) and
 `docker-compose.hostinger.registry.yml` (pull `ghcr.io/venkateshbr/aethos-ps-*`).
-Start/stop helpers: `start-prod.sh`, `stop-prod.sh`.
+Generic start/stop helpers are not an entry point for the managed #530 project.
 
 ## Health endpoints
 
@@ -44,20 +44,21 @@ See [`agent-harness/core/observability-standard.md`](../../agent-harness/core/ob
 
 ## Deployment
 
-### Normal deploy
-Manual `workflow_dispatch` of `.github/workflows/deploy-hostinger.yml` (builds images, pushes to GHCR, SSHes to the VPS, pulls and restarts the compose stack). Record the deployed SHA in the release note; `AETHOS_EXPECTED_DEPLOY_SHA` is asserted by the production Playwright smoke.
+### Deploy or roll back #530 — HOLD
 
-### Rollback
-Re-run the deploy workflow with the previous image tag / SHA, or on the VPS: `docker compose -f docker-compose.hostinger.registry.yml pull <service>@<previous tag> && docker compose up -d <service>`. Full procedure in `docs/infra/HOSTINGER_DEPLOYMENT.md`.
-
-### DB migrations
-`cd backend && uv run python -m scripts.apply_migrations` (idempotent, see script header) after a verified Supabase backup. Never apply a migration that has not passed the unit contract tests.
+Use the [guarded #530 cutover runbook](../infra/HERMES_530_CUTOVER.md).
+Do not dispatch `.github/workflows/deploy-hostinger.yml`, rerun an old release,
+apply migrations, or use local Compose or a tag to recreate or roll back this
+project. The SSH preflight is status-only and cannot apply or roll back.
 
 ## Common operations
 
 ### Rotate a secret
-- Update the VPS `.env` (or the GitHub environment secret used by the deploy workflow).
-- `docker compose up -d` the affected services; verify `/health/ready` and Settings → Operational Health.
+
+Use the approved owner/incident process and authoritative secret store. For
+#530, the [guarded cutover runbook](../infra/HERMES_530_CUTOVER.md) governs any
+application recreation; do not edit a guessed `.env` or restart via unmanaged
+Compose. Do not delay revocation of an exposed credential.
 
 ### Investigate a customer report
 - Get the request/trace ID (response header or Agent Run Ledger).

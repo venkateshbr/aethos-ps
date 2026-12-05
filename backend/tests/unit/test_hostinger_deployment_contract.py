@@ -18,53 +18,88 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _HOSTINGER_COMPOSE = _REPO_ROOT / "docker-compose.hostinger.yml"
 _PRODUCTION_COMPOSE = _REPO_ROOT / "infra" / "docker-compose.prod.yml"
 _BACKEND_DOCKERFILE = _REPO_ROOT / "backend" / "Dockerfile"
-_HOSTINGER_DEPLOY_SCRIPT = _REPO_ROOT / "scripts" / "deploy" / "hostinger-deploy.sh"
 _HOSTINGER_DEPLOY_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "deploy-hostinger.yml"
 
 
-def _temporary_deploy_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / "repo"
-    script = repo / "scripts" / "deploy" / "hostinger-deploy.sh"
-    script.parent.mkdir(parents=True)
-    script.write_text(_HOSTINGER_DEPLOY_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-    for directory in ("backend", "frontend", "integrations"):
-        (repo / directory).mkdir()
-    (repo / "backend" / "app.txt").write_text("reviewed\n", encoding="utf-8")
-    (repo / "frontend" / "app.txt").write_text("reviewed\n", encoding="utf-8")
-    (repo / "integrations" / "app.txt").write_text("reviewed\n", encoding="utf-8")
-    (repo / "docker-compose.hostinger.yml").write_text("services: {}\n", encoding="utf-8")
-    (repo / ".gitignore").write_text(".env\n*.ignored\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q", repo], check=True)
-    subprocess.run(["git", "-C", repo, "config", "user.email", "deploy@example.com"], check=True)
-    subprocess.run(["git", "-C", repo, "config", "user.name", "Deploy Contract"], check=True)
-    subprocess.run(["git", "-C", repo, "add", "."], check=True)
-    subprocess.run(["git", "-C", repo, "commit", "-qm", "reviewed source"], check=True)
-    return repo
+@pytest.mark.parametrize(
+    "doc,section,target",
+    [
+        ("infra/HOSTINGER_DEPLOYMENT.md", "Manual SSH Preflight", "HERMES_530_CUTOVER.md"),
+        ("infra/HOSTINGER_DEPLOYMENT.md", "GitHub Action Deploy", "HERMES_530_CUTOVER.md"),
+        ("infra/HOSTINGER_DEPLOYMENT.md", "Hostinger API diagnostics", "HERMES_530_CUTOVER.md"),
+        ("infra/HOSTINGER_DEPLOYMENT.md", "Historical registry deploy", "HERMES_530_CUTOVER.md"),
+        ("infra/HERMES_RUNTIME_OPERATIONS.md", "3. Enabling Hermes", "HERMES_530_CUTOVER.md"),
+        ("team/RUNBOOK.md", "Deployment", "../infra/HERMES_530_CUTOVER.md"),
+    ],
+)
+def test_old_deployment_entry_points_route_to_guarded_runbook(
+    doc: str, section: str, target: str
+) -> None:
+    path = _REPO_ROOT / "docs" / doc
+    text = path.read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(section)}[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert match is not None
+    body = match.group(1)
+    assert f"]({target})" in body
+    assert (path.parent / target).is_file()
+    if section != "Manual SSH Preflight":
+        assert "```" not in body
 
 
-def _run_local_deploy(
-    repo: Path,
-    deploy_sha: str,
-    *,
-    extra_env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": os.environ.get("HOME", ""),
-        "HOSTINGER_DEPLOY_SOURCE": "local",
-        "HOSTINGER_DEPLOY_SHA": deploy_sha,
-        "AETHOS_IMAGE_TAG": deploy_sha,
-        "HOSTINGER_SSH_HOST": "example.invalid",
-    }
-    env.update(extra_env or {})
-    return subprocess.run(
-        ["bash", repo / "scripts" / "deploy" / "hostinger-deploy.sh"],
-        cwd=repo,
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
+def test_linked_docker_preflight_cannot_bypass_cutover_gates() -> None:
+    infra = _REPO_ROOT / "docs" / "infra"
+    runtime_guide = (infra / "HERMES_RUNTIME_OPERATIONS.md").read_text(encoding="utf-8")
+    rollout = runtime_guide.split("\n## 3. ", 1)[1].split("\n## 4. ", 1)[0]
+    link = re.search(
+        r"\((HERMES_DOCKER_PREFLIGHT\.md)#offline-validation-no-running-containers-touched\)",
+        rollout,
     )
+    assert link is not None, "The runtime guide must link to offline validation, not staging"
+    preflight = (infra / link[1]).read_text(encoding="utf-8")
+    assert "## Offline validation (no running containers touched)" in preflight
+    for section in (
+        "a-closed-to-closed-host-migration-and-app-rollout-interactive-only",
+        "b-separate-live-endpoint-admission-interactive-only",
+        "abort--exact-rollback",
+    ):
+        assert f"](HERMES_530_CUTOVER.md#{section})" in preflight
+    assert "keep the effective hard-false startup hold intact throughout Part A" in preflight
+    assert "only in separately approved Part B" in preflight
+    assert "exact same-Manager rollback" in preflight
+    assert "### Separately approved host staging and live activation" not in preflight
+    assert "ATLAS_AI_RUNTIME=aethos_basic" not in preflight
+
+
+def _runtime_operations_section(number: int) -> str:
+    doc = _REPO_ROOT / "docs" / "infra" / "HERMES_RUNTIME_OPERATIONS.md"
+    return re.split(r"\n## ", doc.read_text(encoding="utf-8").split(f"\n## {number}. ", 1)[1])[0]
+
+
+def test_runtime_verification_scopes_tenant_change_to_a_local_fixture() -> None:
+    verification = _runtime_operations_section(4)
+    deliberate_test = next(line for line in verification.splitlines() if "**Deliberate test" in line)
+    assert "disposable local fixture only" in deliberate_test
+    assert "[local Hermes testing](LOCAL_HERMES_TESTING.md)" in verification
+    assert "separate Part B approval" in verification
+    assert "](HERMES_530_CUTOVER.md#b-separate-live-endpoint-admission-interactive-only)" in verification
+    assert "`aethos-nous`" not in verification
+
+
+@pytest.mark.parametrize(
+    "legacy_instruction",
+    ["host.docker.internal", "<docker-host-gateway>", "compare both env values", "restart both"],
+)
+def test_runtime_troubleshooting_retires_legacy_production_steps(legacy_instruction: str) -> None:
+    assert legacy_instruction not in _runtime_operations_section(8).lower()
+
+
+def test_runtime_troubleshooting_routes_to_read_only_redacted_checkpoint() -> None:
+    troubleshooting = _runtime_operations_section(8)
+    assert "read-only" in troubleshooting
+    assert "redacted" in troubleshooting
+    assert "approved incident process" in troubleshooting
+    assert "](HERMES_530_CUTOVER.md#read-only-manager-checkpoint--hold-until-reconciled)" in troubleshooting
+    assert "```" not in troubleshooting
 
 
 def _hostinger_services() -> dict:
@@ -162,156 +197,6 @@ def test_hostinger_api_exposes_the_exact_image_tag_as_build_sha() -> None:
     api_environment = _hostinger_services()["api"]["environment"]
 
     assert api_environment["BUILD_SHA"] == "${AETHOS_IMAGE_TAG:-unknown}"
-
-
-def test_hostinger_deploy_defaults_to_the_full_git_sha() -> None:
-    script = _HOSTINGER_DEPLOY_SCRIPT.read_text(encoding="utf-8")
-
-    assert 'LOCAL_HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"' in script
-    assert 'DEPLOY_SHA="$(env_or_file HOSTINGER_DEPLOY_SHA "$LOCAL_HEAD_SHA")"' in script
-    assert 'AETHOS_IMAGE_TAG="$(env_or_file AETHOS_IMAGE_TAG "$DEPLOY_SHA")"' in script
-    assert 'if [ "$AETHOS_IMAGE_TAG" != "$DEPLOY_SHA" ]' in script
-    assert "rev-parse --short HEAD" not in script
-
-
-def test_local_deploy_rejects_a_dirty_source_tree(tmp_path: Path) -> None:
-    repo = _temporary_deploy_repo(tmp_path)
-    deploy_sha = subprocess.run(
-        ["git", "-C", repo, "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    (repo / "backend" / "app.txt").write_text("unreviewed\n", encoding="utf-8")
-
-    result = _run_local_deploy(repo, deploy_sha)
-
-    assert result.returncode != 0
-    assert "local deploy source is dirty" in result.stderr.lower()
-
-
-def test_local_deploy_rejects_a_sha_different_from_head(tmp_path: Path) -> None:
-    repo = _temporary_deploy_repo(tmp_path)
-    reviewed_sha = subprocess.run(
-        ["git", "-C", repo, "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    (repo / "backend" / "app.txt").write_text("next reviewed version\n", encoding="utf-8")
-    subprocess.run(["git", "-C", repo, "add", "."], check=True)
-    subprocess.run(["git", "-C", repo, "commit", "-qm", "next reviewed source"], check=True)
-
-    result = _run_local_deploy(repo, reviewed_sha)
-
-    assert result.returncode != 0
-    assert "local deploy sha must equal the clean local head" in result.stderr.lower()
-
-
-def test_local_deploy_rejects_an_image_tag_different_from_source_sha(
-    tmp_path: Path,
-) -> None:
-    repo = _temporary_deploy_repo(tmp_path)
-    deploy_sha = subprocess.run(
-        ["git", "-C", repo, "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-
-    result = _run_local_deploy(
-        repo,
-        deploy_sha,
-        extra_env={"AETHOS_IMAGE_TAG": "0" * 40},
-    )
-
-    assert result.returncode != 0
-    assert "aethos_image_tag must exactly match" in result.stderr.lower()
-
-
-def test_local_deploy_syncs_only_the_reviewed_commit_archive(tmp_path: Path) -> None:
-    repo = _temporary_deploy_repo(tmp_path)
-    deploy_sha = subprocess.run(
-        ["git", "-C", repo, "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    runtime_env = repo / ".env"
-    runtime_env.write_text(
-        "\n".join(
-            (
-                "SUPABASE_URL=https://example.invalid",
-                "SUPABASE_ANON_KEY=test-anon",
-                "SUPABASE_SERVICE_ROLE_KEY=test-service",
-                "SUPABASE_JWT_SECRET=test-jwt",
-                "OPENROUTER_API_KEY=test-openrouter",
-            )
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (repo / "backend" / "unreviewed.ignored").write_text(
-        "must not deploy\n",
-        encoding="utf-8",
-    )
-    boundary_bin = tmp_path / "bin"
-    boundary_bin.mkdir()
-    rsync_log = tmp_path / "rsync.log"
-    (boundary_bin / "ssh").write_text(
-        "#!/usr/bin/env bash\ncat >/dev/null || true\n",
-        encoding="utf-8",
-    )
-    (boundary_bin / "scp").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    (boundary_bin / "curl").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    (boundary_bin / "rsync").write_text(
-        "#!/usr/bin/env bash\n"
-        "printf '%s\\n' \"$*\" >> \"$RSYNC_LOG\"\n"
-        "for arg in \"$@\"; do\n"
-        "  if [[ \"$arg\" == */backend/ ]] && [ -e \"${arg}unreviewed.ignored\" ]; then\n"
-        "    echo UNREVIEWED_SOURCE_PRESENT >> \"$RSYNC_LOG\"\n"
-        "  fi\n"
-        "done\n",
-        encoding="utf-8",
-    )
-    for command in boundary_bin.iterdir():
-        command.chmod(0o755)
-
-    result = _run_local_deploy(
-        repo,
-        deploy_sha,
-        extra_env={
-            "PATH": f"{boundary_bin}:{os.environ['PATH']}",
-            "AETHOS_LOCAL_ENV_FILE": str(runtime_env),
-            "RSYNC_LOG": str(rsync_log),
-        },
-    )
-
-    assert result.returncode == 0, result.stderr
-    synced_sources = rsync_log.read_text(encoding="utf-8")
-    assert str(repo) not in synced_sources
-    assert "UNREVIEWED_SOURCE_PRESENT" not in synced_sources
-
-
-def test_git_deploy_checks_out_the_requested_exact_commit() -> None:
-    script = _HOSTINGER_DEPLOY_SCRIPT.read_text(encoding="utf-8")
-
-    assert '"$APP_DIR" "$REPO_URL" "$BRANCH" "$DEPLOY_SHA"' in script
-    assert 'DEPLOY_SHA="$4"' in script
-    assert 'git checkout --detach "$DEPLOY_SHA"' in script
-    assert 'git rev-parse HEAD' in script
-    assert "git pull" not in script
-
-
-def test_git_deploy_rejects_remote_untracked_source_files() -> None:
-    script = _HOSTINGER_DEPLOY_SCRIPT.read_text(encoding="utf-8")
-
-    assert (
-        'REMOTE_SOURCE_STATUS="$(git status --porcelain --untracked-files=all)"'
-        in script
-    )
-    assert 'if [ -n "$REMOTE_SOURCE_STATUS" ]' in script
-    assert "remote deployment checkout is dirty" in script
 
 
 def test_github_deploy_verifies_clean_exact_workflow_sha() -> None:

@@ -2,6 +2,30 @@
 
 No Telegram, team gateway, transient loopback QA, database migrations, or legacy listener changes. Do not merge or dispatch the ordinary tag-based Hostinger workflow for this rollout. Part A keeps 8643 denied; Part B starts the dedicated listener and grants exactly one endpoint. These require separate recorded owner approvals. Stop on drift, never continue as a batch script.
 
+## Read-only Manager checkpoint — HOLD until reconciled
+
+Have an already-authorized operator use documented hPanel Docker Manager views
+or [documented Manager GETs](https://github.com/hostinger/api-php-sdk/blob/main/docs/Api/VPSDockerManagerApi.md).
+Verify the exact VPS, existing Manager project and container identities against
+an independent scoped host inventory before any separately authorized,
+secret-bearing project contents read. Share only sanitized identity/source
+statuses. Treat absent, redacted or incomplete source readback as unavailable.
+The [SSH preflight](HOSTINGER_DEPLOYMENT.md#manual-ssh-preflight-existing-aethos-ps-project)
+is status-only: it cannot establish Manager ownership, recover inputs, apply or
+roll back. Do not dispatch the ordinary or credential-consuming workflow, send
+a raw deployment POST, publish private source, use a laptop `.env`, or recreate
+a missing workdir or a parallel project.
+
+Before Part A, privately recover and seal the authoritative ordered Compose
+and env inputs, profiles, project directory, storage and network identities for
+both directions. If unavailable, stop and escalate via approved owner backup
+or Hostinger support. Rehearse digest-pinned apply, rollback and a follow-on
+Manager Update without migrations on a disposable nonproduction project with
+the same Manager version and mode. Prove preservation of the same project,
+inputs, resources and running digests. A matching GET is not that proof.
+Require separate recorded owner authorization before Part A, and again before
+Part B. Do not improvise a rollback if its authoritative inputs are missing.
+
 ## Release and rollback checkpoint (before any change)
 
 Download the exact-head artifact, then `sha256sum -c SHA256SUMS` beside it. Confirm `revision.txt` matches the approved SHA and CI, and `docker compose --env-file /dev/null --profile worker -f compose.registry.pinned.yml config --images` shows only three approved `tag@sha256` references. Verify each GHCR digest and linux/amd64 image, its OCI revision, and the mapping to the local image ID after approved pull. The published artifact is derived from `docker-compose.hostinger.registry.yml`, not a raw Hostinger URL; do not feed it to a manager path that drops env interpolation. Never dump production Compose config or an env file. Verify with allowlisted readbacks only.
@@ -43,8 +67,12 @@ sha256:c814a9333a44322461b7fdd6f590e73acff94b06e112d5b6fe81aa5d6a2f304a
 
 1. Before replacing the hold, review the installed wrapper, `/var/lib/aethos-hermes-runtime/profile/config.yaml` and unit precedence. **Installed `listen_address()` prefers YAML to env:** the old `platforms.api_server.extra.host` is `172.16.0.1`. Using `sudoedit /var/lib/aethos-hermes-runtime/profile/config.yaml` in a separately approved edit, change only `platforms.api_server.extra.host` to `172.31.254.1`, retain `port: 8643`, ownership/mode and all other settings. Back up privately; no full YAML dump. Independently read back only the effective bind from the installed resolver under the service environment (no socket), and verify BPF socket-bind restrictions, installed no-socket bearer behavior and effective non-placeholder key equality without disclosure. Separate dedicated OAuth/model inference, broker token/context and effective ERP allowlist checks; verify the installed MCP bridge is the reviewed broker-compatible revision. Do not assume the compose release updated the host profile.
 2. Require Prahari live firewall/bind/auth signoff, Vishwa final review, and Venk authorization for the exact release and actual endpoint. Check nft/iptables/Docker/Traefik, no forwarding/NAT or other ingress, same verified veth and reciprocal namespace/route, and exact registry digest to local API image ID. Verify the candidate runtime unit locally; with runtime inactive/disabled and deny read back, replace the old hold with the reviewed `90-host-guard.conf` in `/etc/systemd/system/aethos-hermes-runtime.service.d/`, then `systemctl daemon-reload`. Keep approval absent until unit/readback confirms the new fail-closed precheck, exact bind, and no old `BindsTo` dependency. Keep runtime disabled. Do not test a live start as a shortcut.
-3. Per `HERMES_DOCKER_PREFLIGHT.md`, install a root-owned `0600` `/etc/aethos-hermes-runtime/host-guard.approved` only after independent verification: six newline-terminated lines (controller SHA-256, release SHA, local image ID, full container ID, network ID, endpoint ID). The reviewed registry reference/digest is recorded separately. Do not derive approval from whatever happens to be attached. `systemctl start aethos-hermes-runtime.service` only after authorization; verify exact `.1:8643` and systemd MainPID, both kernel policies, one exact compatibility permit, exact API identity, and approved negative path checks. Test missing/wrong bearer and authenticated no-fallback inference from the actual admitted API, then a separately authorized read-only ERP app turn; require real provider/tool ledger evidence rather than ready/router/fallback. No approval reuse after recreation. Stop/close before planned Docker/host maintenance, verify boot-time deny, and require fresh endpoint approval before reopening.
+3. Install `/etc/aethos-hermes-runtime/host-guard.approved` only after independent verification. It must be a `root:root` `0600` regular file in the root-controlled directory with exactly six newline-terminated ASCII lines, no whitespace or comments: lowercase controller SHA-256, deployed 40-hex release SHA, immutable local image ID (`sha256:` plus 64 hex), full 64-hex container ID, full 64-hex network ID, and full 64-hex endpoint ID. Record the reviewed registry reference/digest and unit/drop-in hashes separately. Do not derive approval from whatever happens to be attached. `systemctl start aethos-hermes-runtime.service` only after authorization; verify exact `.1:8643` and systemd MainPID, both kernel policies, one exact compatibility permit, exact API identity, and approved negative path checks. Test missing/wrong bearer and authenticated no-fallback inference from the actual admitted API, then a separately authorized read-only ERP app turn; require real provider/tool ledger evidence rather than ready/router/fallback. No approval reuse after recreation. Stop/close before planned Docker/host maintenance, verify boot-time deny, and require fresh endpoint approval before reopening.
 
 ## Abort / exact rollback
+
+For the existing project, rollback must use the rehearsed same-Manager path
+from the read-only checkpoint. Do not substitute a Basic-only configuration,
+an unmanaged Compose project, or a prior workflow run for exact restoration.
 
 Stop/disable only the dedicated runtime, confirm no listener/jobs, revoke `host-guard.approved`, run `/usr/bin/python3 -I -B /opt/aethos-hermes-runtime/hermes_listener_guard.py close`, verify closed tables and no tagged permit. If close fails, keep it stopped and escalate; don't delete denies. Restore the approved hold as needed, coordinating old guard ownership as above. Restore exact saved app manifest(s), approved env, project/workdir/profiles and old digest overrides via the documented operator path, no builds and no migrations (using the same Compose command shape with saved rollback inputs and the four app services). Verify public/direct readiness at the baseline SHA, the three image identities, normal routes, old URL and safe app behavior; do not restore the legacy listener. This returns to the previous app state, not to proven working Hermes. Reconcile Hostinger management after either apply. Remove an unused dedicated bridge only in separate scope. Do not call a sanitized render a live rollback rehearsal.
