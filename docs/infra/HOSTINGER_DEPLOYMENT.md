@@ -307,36 +307,27 @@ The Hermes-powered Nous runtime uses a private Aethos Tool Broker:
   OpenRouter workspaces/keys are available. If the fallback key is empty, the
   built-in runtime uses `OPENROUTER_API_KEY`.
 
-## Manual Deploy
+## Manual SSH Preflight (existing `aethos-ps` project)
 
-From the repo root:
-
-```bash
-scripts/deploy/hostinger-deploy.sh
-```
-
-The script:
-
-1. Reads the local `.env`.
-2. Generates a temporary production runtime env.
-3. Excludes `HOSTINGER_API_KEY` and `HOSTINGER_VM_ID` from container runtime.
-4. Forces:
-   - `DEBUG=false`
-   - `ENVIRONMENT=production`
-   - `FRONTEND_BASE_URL=https://aethos.ishirock.tech`
-   - `CORS_ORIGINS=https://aethos.ishirock.tech,https://timesheet.aethos.ishirock.tech`
-5. SSHes to the VPS.
-6. Verifies the requested full commit SHA. Git mode checks out that exact commit
-   on the VPS; local mode syncs a clean archive of that same commit.
-7. Runs:
+From a reviewed checkout on the approved VPS, through an authorized SSH path
+with host-key verification:
 
 ```bash
-docker compose \
-  --project-name aethos-ps \
-  --env-file .env.hostinger \
-  -f docker-compose.hostinger.yml \
-  up -d --build --remove-orphans
+scripts/deploy/hostinger-deploy.sh --existing-preflight aethos-ps
 ```
+
+The script and its sibling Python helper check the four expected services and
+consistently labelled source paths. They do not read env contents, infer Manager
+ownership, start services, or deploy. Every preflight returns HOLD (exit 1);
+unsupported usage returns 2. The former source-sync/rebuild entry point is
+retired. Do not recreate a missing manager workdir or rely on historical labels
+for future Manager Update.
+
+For apply and rollback see the [guarded cutover runbook](HERMES_530_CUTOVER.md).
+Recover the exact ordered source/env inputs, reconcile the same manager record,
+and rehearse digest-pinned apply, rollback and a follow-on Update in a disposable
+nonproduction manager project. Do not substitute a laptop `.env`, a different
+path or project, or a tag-based deploy for unavailable recovery inputs.
 
 ## GitHub Action Deploy
 
@@ -438,21 +429,13 @@ first-class registry-credential endpoint on the Hostinger docker API.
 
 ### To make a deploy succeed, the repo must be cloneable by the VPS
 
-Pick one (the first is how prod worked previously):
+For the existing managed project, restore authorized private clone access:
 
 - **Configure git credentials on the Hostinger Docker Manager** (hPanel → VPS →
-  Docker Manager → connect GitHub / add an access token or deploy key). This is
-  the durable fix and requires hPanel access.
-- **Local source-syncing deploy** — run `scripts/deploy/hostinger-deploy.sh` from
-  a machine that can SSH to the VPS. It clones/rsyncs the source to the VPS
-  itself and runs `docker compose up --build`, bypassing the Docker Manager's
-  clone entirely. (VPS SSH port 22 is firewalled to trusted IPs, so this must run
-  from an allowed host.)
-- **Temporarily make the repo public**, deploy, then re-private it (exposes the
-  code/history during the window). This is how the 2026-07-17 deploy succeeded
-  after Docker Manager git creds failed to authenticate the clone (SSH tried
-  first, then HTTPS — neither picked up the configured credential). Remember to
-  flip back to private and delete any deploy gists afterward.
+  Docker Manager → connect GitHub / add an approved read-only credential).
+
+Do not make private source public or work around clone failure using unmanaged
+Compose, a public manifest, or a credential-bearing URL.
 
 ### CRITICAL: only the git-clone path injects env — the raw-URL/gist path does NOT
 
