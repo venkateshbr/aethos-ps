@@ -220,7 +220,7 @@ def host_commands(monkeypatch):
         return reply if isinstance(reply, str) else json.dumps(reply)
 
     monkeypatch.setattr(host, "run", output)
-    monkeypatch.setattr(host, "require_approval", lambda: APPROVED)
+    monkeypatch.setattr(host, "require_approval", lambda **_: APPROVED)
     monkeypatch.setattr(host, "open", lambda path, mode: open("/proc/self/ns/net", mode) if path == SANDBOX else None,
                         raising=False)
     return fixtures, docker
@@ -339,7 +339,7 @@ def test_postbind_checks_exact_owned_socket_before_opening(host_commands, monkey
 def test_postbind_refuses_bridge_or_veth_recreation(host_commands, monkeypatch, ingress_change):
     calls = []
     ingress = iter((INGRESS, replace(INGRESS, **ingress_change)))
-    monkeypatch.setattr(host, "endpoint_ingress", lambda _: next(ingress))
+    monkeypatch.setattr(host, "endpoint_ingress", lambda _, **kwargs: next(ingress))
     monkeypatch.setattr(host, "install_compat", lambda: calls.append("install scoped permit"))
     monkeypatch.setattr(host, "replace_table", lambda index: calls.append(index))
     with pytest.raises(GuardBlocked, match="changed"):
@@ -352,7 +352,7 @@ def test_rejected_approval_and_malformed_host_evidence_close_on_failure(monkeypa
     monkeypatch.setattr(host.os, "geteuid", lambda: 0)
     monkeypatch.setattr(host, "close_guard", lambda: attempts.append("close"))
     for error in (GuardBlocked("approval missing"), json.JSONDecodeError("private", "raw output", 0)):
-        def fail(error=error):
+        def fail(error=error, **kwargs):
             raise error
 
         monkeypatch.setattr(host, "prepare", fail)
@@ -364,7 +364,7 @@ def test_rejected_approval_and_malformed_host_evidence_close_on_failure(monkeypa
 def test_identity_change_during_nft_transaction_recloses(host_commands, monkeypatch):
     calls = []
     ingress = iter((INGRESS, INGRESS, replace(INGRESS, veth_index=22)))
-    monkeypatch.setattr(host, "endpoint_ingress", lambda _: next(ingress))
+    monkeypatch.setattr(host, "endpoint_ingress", lambda _, **kwargs: next(ingress))
     monkeypatch.setattr(host, "install_compat", lambda: calls.append("compat"))
     monkeypatch.setattr(host, "replace_table", lambda entry: calls.append(entry))
     monkeypatch.setattr(host, "close_guard", lambda: calls.append("close"))
@@ -398,3 +398,100 @@ def test_approval_file_rejects_missing_stale_loose_mode_and_symlink(tmp_path, mo
     path.symlink_to(target)
     with pytest.raises(OSError):
         host.require_approval()
+
+
+GREEN_DIGEST = "sha256:" + "a" * 64
+GREEN_LIST = (*host.DOCKER, "container", "ls", "--no-trunc", "--format", "{{.ID}}",
+              "--filter", "label=com.docker.compose.project=aethos-ps-green530",
+              "--filter", "label=com.docker.compose.service=api")
+
+
+@pytest.fixture
+def green_commands(host_commands, monkeypatch):
+    fixtures, network = host_commands
+    fixtures[INSPECT][2] += "@" + GREEN_DIGEST
+    fixtures[INSPECT][3] = "aethos-ps-green530"
+    fixtures[GREEN_LIST] = APPROVED.container_id + "\n"
+    monkeypatch.setattr(host, "require_approval", lambda **_: replace(APPROVED, registry_digest=GREEN_DIGEST))
+    return fixtures, network
+
+
+def test_green_guard_requires_explicit_mode(green_commands):
+    # Even if the dedicated green endpoint is otherwise correct, blue cannot accept it.
+    with pytest.raises(GuardBlocked, match="Compose API"):
+        host.prepare()
+    host.prepare(green530=True)
+    assert host.start_check(green530=True) == INGRESS
+
+
+@pytest.mark.parametrize("change", ["blue", "worker", "oneoff", "tag-only", "wrong-digest", "wrong-image",
+                                     "duplicate", "bridge", "endpoint", "netns", "veth"])
+def test_green_guard_rejects_identity_drift(green_commands, change):
+    fixtures, network = green_commands
+    api = fixtures[INSPECT]
+    match change:
+        case "blue":
+            api[3] = "aethos-ps"
+            api[7]["Networks"]["aethos-ps-hermes-api"]["Aliases"] = ["api"]
+        case "worker":
+            api[4] = "worker"
+        case "oneoff":
+            api[5] = "True"
+        case "tag-only":
+            api[2] = api[2].split("@")[0]
+        case "wrong-digest":
+            api[2] = api[2].split("@")[0] + "@sha256:" + "b" * 64
+        case "wrong-image":
+            api[1] = "sha256:" + "b" * 64
+        case "duplicate":
+            fixtures[GREEN_LIST] += "6" * 64 + "\n"
+        case "bridge":
+            network["Internal"] = False
+        case "endpoint":
+            network["Containers"][APPROVED.container_id]["EndpointID"] = "6" * 64
+        case "netns":
+            api[7]["SandboxKey"] = "/proc/self/ns/net"
+        case "veth":
+            fixtures[("-d", "address", "show", "dev", "eth1")][0]["link_index"] = 22
+    with pytest.raises(GuardBlocked):
+        host.prepare(green530=True)
+
+
+def test_green_activation_recloses_if_endpoint_recreated(green_commands, monkeypatch):
+    fixtures, network = green_commands
+    calls = []
+
+    def recreate(entry):
+        calls.append(entry)
+        network["Containers"][APPROVED.container_id]["EndpointID"] = "6" * 64
+        fixtures[INSPECT][7]["Networks"]["aethos-ps-hermes-api"]["EndpointID"] = "6" * 64
+
+    monkeypatch.setattr(host, "install_compat", lambda: calls.append("compat"))
+    monkeypatch.setattr(host, "replace_table", recreate)
+    monkeypatch.setattr(host, "close_guard", lambda: calls.append("close"))
+    monkeypatch.setattr(host.os, "geteuid", lambda: 0)
+    assert host.main(["--green530", "activate", "123"]) == 1
+    assert calls == ["compat", INGRESS, "close"]
+
+
+def test_green_approval_requires_new_hash_and_explicit_binding(tmp_path, monkeypatch):
+    path = tmp_path / "host-guard-green530.approved"
+    monkeypatch.setattr(host, "GREEN_APPROVAL", path, raising=False)
+    # Exercise the actual file parser/mode checks without requiring root in CI.
+    monkeypatch.setattr(host, "APPROVAL_UID", os.getuid(), raising=False)
+    with pytest.raises(FileNotFoundError):
+        host.require_approval(green530=True)
+    current = sha256(Path(host.__file__).read_bytes()).hexdigest()
+    fields = [APPROVED.release, APPROVED.image_id, APPROVED.container_id, APPROVED.network_id, APPROVED.endpoint_id]
+    for lines in ([current, *fields], ["0" * 64, "aethos-ps-green530", GREEN_DIGEST, *fields],
+                  [current, "aethos-ps", GREEN_DIGEST, *fields],
+                  [current, "aethos-ps-green530", "not-a-digest", *fields]):
+        path.write_text("\n".join([*lines, ""]))
+        path.chmod(0o600)
+        with pytest.raises(GuardBlocked, match="release contract"):
+            host.require_approval(green530=True)
+    path.write_text("\n".join([current, "aethos-ps-green530", GREEN_DIGEST, *fields, ""]))
+    assert host.require_approval(green530=True) == replace(APPROVED, registry_digest=GREEN_DIGEST)
+    path.chmod(0o644)
+    with pytest.raises(GuardBlocked, match="0600"):
+        host.require_approval(green530=True)
