@@ -118,6 +118,8 @@ def require_safe_startup(evidence: StartupEvidence | None) -> None:
 TABLE = "aethos_hermes_530"
 TAG = "aethos-hermes-530"
 APPROVAL = Path("/etc/aethos-hermes-runtime/host-guard.approved")
+GREEN_APPROVAL = APPROVAL.with_name("host-guard-green530.approved")
+APPROVAL_UID = 0
 NFT = "/usr/sbin/nft"
 IP = "/usr/sbin/ip"
 IPTABLES = "/usr/sbin/iptables-nft"
@@ -126,6 +128,7 @@ SYSTEMCTL = "/usr/bin/systemctl"
 DOCKER = ("/usr/bin/docker", "--host=unix:///run/docker.sock")
 NSENTER = "/usr/bin/nsenter"
 API_PROJECT = "aethos-ps"
+GREEN_PROJECT = "aethos-ps-green530"
 API_IMAGE = "ghcr.io/venkateshbr/aethos-ps-api"
 LEGACY = "aethos-nous-hermes.service"
 ALLOW = LISTENER_POLICY[0][0]
@@ -154,6 +157,7 @@ class ApprovedAPI:
     container_id: str
     network_id: str
     endpoint_id: str
+    registry_digest: str | None = None  # Present only on a green530 approval.
 
 
 @dataclass(frozen=True)
@@ -261,24 +265,28 @@ def close_guard() -> None:
             raise GuardBlocked("unexpected tagged IPv4 INPUT rule; deny retained, inspect manually")
 
 
-def require_approval() -> ApprovedAPI:
+def require_approval(*, green530: bool = False) -> ApprovedAPI:
     # The directory and file are provisioned by root only after live signoff.
-    parent = APPROVAL.parent.lstat()
-    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
+    path = GREEN_APPROVAL if green530 else APPROVAL
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != APPROVAL_UID or parent.st_mode & 0o022:
         raise GuardBlocked("live approval directory is not root-controlled")
-    with os.fdopen(os.open(APPROVAL, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as gate:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as gate:
         status = os.fstat(gate.fileno())
-        if not stat.S_ISREG(status.st_mode) or status.st_uid != 0 or stat.S_IMODE(status.st_mode) != 0o600:
+        if (not stat.S_ISREG(status.st_mode) or status.st_uid != APPROVAL_UID
+                or stat.S_IMODE(status.st_mode) != 0o600):
             raise GuardBlocked("live approval file must be root-owned 0600")
         expected = hashlib.sha256(Path(__file__).read_bytes()).hexdigest().encode()
+        binding = rb"aethos-ps-green530\n(sha256:[0-9a-f]{64})\n" if green530 else b""
         match = re.fullmatch(
-            rb"([0-9a-f]{64})\n([0-9a-f]{40})\n(sha256:[0-9a-f]{64})\n"
+            rb"([0-9a-f]{64})\n" + binding + rb"([0-9a-f]{40})\n(sha256:[0-9a-f]{64})\n"
             rb"([0-9a-f]{64})\n([0-9a-f]{64})\n([0-9a-f]{64})\n",
             gate.read(512),
         )
         if match is None or match[1] != expected:
             raise GuardBlocked("live approval does not match the guard and exact API release contract")
-        return ApprovedAPI(*(field.decode("ascii") for field in match.groups()[1:]))
+        fields = tuple(field.decode("ascii") for field in match.groups()[1:])
+        return ApprovedAPI(*fields[1:], registry_digest=fields[0]) if green530 else ApprovedAPI(*fields)
 
 
 def require_legacy_off() -> None:
@@ -287,7 +295,23 @@ def require_legacy_off() -> None:
         raise GuardBlocked("legacy listener must be inactive and disabled")
 
 
-def docker_endpoint(approved: ApprovedAPI) -> tuple[int, str, str]:
+def docker_endpoint(approved: ApprovedAPI, *, green530: bool = False) -> tuple[int, str, str]:
+    project_name = GREEN_PROJECT if green530 else API_PROJECT
+    release_ref = f"{API_IMAGE}:{approved.release}"
+    if green530:
+        if not approved.registry_digest or not re.fullmatch(r"sha256:[0-9a-f]{64}", approved.registry_digest):
+            raise GuardBlocked("green API approval lacks an exact registry digest")
+        refs = run(
+            *DOCKER, "container", "ls", "--no-trunc", "--format", "{{.ID}}",
+            "--filter", f"label=com.docker.compose.project={GREEN_PROJECT}",
+            "--filter", "label=com.docker.compose.service=api",
+        ).splitlines()
+        if refs != [approved.container_id]:
+            raise GuardBlocked("expected one running green API and no other green API containers")
+        image_pattern = re.escape(f"{release_ref}@{approved.registry_digest}")
+    else:
+        image_pattern = rf"{re.escape(release_ref)}(?:@sha256:[0-9a-f]{{64}})?"
+
     (network,) = json.loads(run(*DOCKER, "network", "inspect", _BRIDGE.name))
     ipam = network["IPAM"]
     options = network["Options"]
@@ -322,10 +346,8 @@ def docker_endpoint(approved: ApprovedAPI) -> tuple[int, str, str]:
     endpoint = settings["Networks"][_BRIDGE.name]
     if not (
         cid == approved.container_id and image == approved.image_id
-        # The release artifact uses tag@digest. The approved local image ID
-        # above is still required; operators verify its registry provenance.
-        and re.fullmatch(rf"{re.escape(API_IMAGE)}:{approved.release}(?:@sha256:[0-9a-f]{{64}})?", reference)
-        and (project, service, oneoff) == (API_PROJECT, "api", "False")
+        and re.fullmatch(image_pattern, reference)
+        and (project, service, oneoff) == (project_name, "api", "False")
         and state["Status"] == "running" and state["Running"] is True
         and state["Paused"] is False and state["Restarting"] is False
         and valid_index(state["Pid"])
@@ -354,8 +376,8 @@ def valid_index(value: object) -> bool:
     return type(value) is int and 0 < value <= 2**31 - 1
 
 
-def endpoint_ingress(approved: ApprovedAPI) -> Ingress:
-    pid, sandbox, mac = docker_endpoint(approved)
+def endpoint_ingress(approved: ApprovedAPI, *, green530: bool = False) -> Ingress:
+    pid, sandbox, mac = docker_endpoint(approved, green530=green530)
     index = bridge_index()
     if re.fullmatch(r"/(?:var/)?run/docker/netns/[0-9a-f]{12,64}", sandbox) is None:
         raise GuardBlocked("Docker network namespace unavailable")
@@ -429,44 +451,48 @@ def require_listener(pid: str) -> None:
         raise GuardBlocked("listener bind or owning process mismatch")
 
 
-def start_check() -> Ingress:
+def start_check(*, green530: bool = False) -> Ingress:
     require_table()
-    approved = require_approval()
+    approved = require_approval(green530=green530)
     require_legacy_off()
-    return endpoint_ingress(approved)
+    return endpoint_ingress(approved, green530=green530)
 
 
-def prepare() -> None:
-    start_check()
+def prepare(*, green530: bool = False) -> None:
+    start_check(green530=green530)
     if sockets():
         raise GuardBlocked("TCP port is not free before listener start")
 
 
-def activate(pid: str) -> None:
+def activate(pid: str, *, green530: bool = False) -> None:
     require_table()
     require_listener(pid)
-    ingress = start_check()
+    ingress = start_check(green530=green530)
     install_compat()
-    if start_check() != ingress:
+    if start_check(green530=green530) != ingress:
         raise GuardBlocked("API ingress changed during guard activation")
     replace_table(ingress)
-    if endpoint_ingress(require_approval()) != ingress:
+    if endpoint_ingress(require_approval(green530=green530), green530=green530) != ingress:
         raise GuardBlocked("API ingress changed during nft transaction")
 
 
 def main(args: list[str]) -> int:
+    green530 = args[:1] == ["--green530"]
+    if green530:
+        args = args[1:]
     if os.geteuid() != 0 or not (
         args in (["close"], ["prepare"]) or (len(args) == 2 and args[0] == "activate")
     ):
-        print("usage (root only): hermes_listener_guard.py close | prepare | activate MAINPID", file=sys.stderr)
+        print("usage (root only): hermes_listener_guard.py [--green530] {close|prepare|activate MAINPID}",
+              file=sys.stderr)
         return 2
     try:
         if args[0] == "close":
             close_guard()
         elif args[0] == "prepare":
-            prepare()
+            prepare(green530=green530)
         else:
-            activate(args[1])
+            activate(args[1], green530=green530)
     except (GuardBlocked, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
         reason = str(exc) if isinstance(exc, GuardBlocked) else "unavailable or malformed host evidence"
         print(f"Hermes host guard refused {args[0]}: {reason}", file=sys.stderr)
