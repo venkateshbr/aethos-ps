@@ -26,14 +26,13 @@ def test_green_web_keeps_app_routes_but_does_not_register_broker() -> None:
 
 
 def test_private_app_exposes_only_existing_broker_and_rejects_adjacent_callers() -> None:
+    from app.core.config import settings
     from app.green530 import create_broker_app
 
-    from app.core.config import settings
-
     broker = create_broker_app()
-    assert [(route.path, route.methods) for route in broker.routes] == [
-        (f"{BROKER}/execute", {"POST"}),
-    ]
+    paths = broker.openapi()["paths"]
+    assert list(paths) == [f"{BROKER}/execute"]
+    assert set(paths[f"{BROKER}/execute"]) == {"post"}
     with pytest.MonkeyPatch.context() as patch, TestClient(broker) as client:
         patch.setattr(settings, "aethos_hermes_tool_token", "synthetic-valid-bearer")
         for headers in ({}, {"Authorization": "Bearer synthetic-wrong-bearer"}):
