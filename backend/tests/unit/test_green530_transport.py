@@ -69,8 +69,9 @@ async def test_paired_servers_tls_only_policy_and_restart_identity(
     monkeypatch.setattr(AgentRunLedger, "complete_run", AsyncMock())
     monkeypatch.setattr(green530.settings, "database_url", "")
     monkeypatch.setattr(green530.settings, "aethos_hermes_tool_token", "fixture-tool-token")
+    monkeypatch.setattr(atlas_tools.settings, "aethos_hermes_tool_token", "fixture-tool-token")
     monkeypatch.setattr(
-        green530.settings, "atlas_context_signing_secret", "offline-green-context-secret"
+        atlas_context.settings, "atlas_context_signing_secret", "offline-green-context-secret"
     )
     monkeypatch.setattr(green530, "create_web_app", lambda: web)
     monkeypatch.setattr(green530, "create_broker_app", lambda: broker)
