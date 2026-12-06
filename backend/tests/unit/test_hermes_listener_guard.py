@@ -220,7 +220,7 @@ def host_commands(monkeypatch):
         return reply if isinstance(reply, str) else json.dumps(reply)
 
     monkeypatch.setattr(host, "run", output)
-    monkeypatch.setattr(host, "require_approval", lambda: APPROVED)
+    monkeypatch.setattr(host, "require_approval", lambda **_: APPROVED)
     monkeypatch.setattr(host, "open", lambda path, mode: open("/proc/self/ns/net", mode) if path == SANDBOX else None,
                         raising=False)
     return fixtures, docker
@@ -339,7 +339,7 @@ def test_postbind_checks_exact_owned_socket_before_opening(host_commands, monkey
 def test_postbind_refuses_bridge_or_veth_recreation(host_commands, monkeypatch, ingress_change):
     calls = []
     ingress = iter((INGRESS, replace(INGRESS, **ingress_change)))
-    monkeypatch.setattr(host, "endpoint_ingress", lambda _: next(ingress))
+    monkeypatch.setattr(host, "endpoint_ingress", lambda _, **kwargs: next(ingress))
     monkeypatch.setattr(host, "install_compat", lambda: calls.append("install scoped permit"))
     monkeypatch.setattr(host, "replace_table", lambda index: calls.append(index))
     with pytest.raises(GuardBlocked, match="changed"):
@@ -352,7 +352,7 @@ def test_rejected_approval_and_malformed_host_evidence_close_on_failure(monkeypa
     monkeypatch.setattr(host.os, "geteuid", lambda: 0)
     monkeypatch.setattr(host, "close_guard", lambda: attempts.append("close"))
     for error in (GuardBlocked("approval missing"), json.JSONDecodeError("private", "raw output", 0)):
-        def fail(error=error):
+        def fail(error=error, **kwargs):
             raise error
 
         monkeypatch.setattr(host, "prepare", fail)
@@ -364,7 +364,7 @@ def test_rejected_approval_and_malformed_host_evidence_close_on_failure(monkeypa
 def test_identity_change_during_nft_transaction_recloses(host_commands, monkeypatch):
     calls = []
     ingress = iter((INGRESS, INGRESS, replace(INGRESS, veth_index=22)))
-    monkeypatch.setattr(host, "endpoint_ingress", lambda _: next(ingress))
+    monkeypatch.setattr(host, "endpoint_ingress", lambda _, **kwargs: next(ingress))
     monkeypatch.setattr(host, "install_compat", lambda: calls.append("compat"))
     monkeypatch.setattr(host, "replace_table", lambda entry: calls.append(entry))
     monkeypatch.setattr(host, "close_guard", lambda: calls.append("close"))

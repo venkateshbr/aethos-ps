@@ -41,15 +41,15 @@ def mcp(monkeypatch):
     return module
 
 
-def cert_pair(tmp_path, name):
+def cert_pair(tmp_path, name, *, ca=False, ip="127.0.0.1"):
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     now = datetime.datetime.now(datetime.UTC)
     cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
             .public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
-            .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip))]), False)
+            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), True)
             .sign(key, hashes.SHA256()))
     pem = tmp_path / f"{name}.pem"
     pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
@@ -124,6 +124,25 @@ def test_green_rejects_wrong_tls_peer(green, tmp_path):
     _, _, wrong_peer = cert_pair(tmp_path, "not-green")
     with pytest.raises(ssl.SSLCertVerificationError):
         tls_handshake(mcp._broker_client_options()["verify"], wrong_peer)
+
+
+def test_green_rejects_ca_or_wrong_ip_even_if_configured(green, tmp_path, monkeypatch):
+    mcp, _ = green
+    pem, pin, _ = cert_pair(tmp_path, "fixture-ca", ca=True)
+    monkeypatch.setattr(mcp, "_GREEN_CERT", pem)
+    monkeypatch.setenv(PIN_ENV, pin)
+    with pytest.raises(RuntimeError, match="Green530"):
+        mcp._broker_client_options()
+    pem, pin, peer = cert_pair(tmp_path, "wrong-ip", ip="127.0.0.2")
+    monkeypatch.setattr(mcp, "_GREEN_CERT", pem)
+    monkeypatch.setenv(PIN_ENV, pin)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        tls_handshake(mcp._broker_client_options()["verify"], peer)
+
+
+def test_green_launch_cannot_advertise_tools_without_configuration(mcp):
+    with pytest.raises(RuntimeError, match="Green530"):
+        mcp.main(["--green530"])
 
 
 @pytest.mark.parametrize("key,value", [
