@@ -1,4 +1,6 @@
 """Daemon-free tests; never use the real Docker socket."""
+from collections.abc import Callable
+import hashlib
 import importlib.util
 import io
 import json
@@ -17,8 +19,15 @@ g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
 A, B = 'a' * 40, 'b' * 40
-PINS = {s: {'digest': 'sha256:' + d * 64, 'id': 'sha256:' + i * 64, 'manifest': 'sha256:' + m * 64}
-        for s, d, i, m in zip(g.SERVICES, '123', '456', '789', strict=True)}
+PLATFORM = {'os': 'linux', 'architecture': 'amd64'}
+NET_ID = 'f' * 64
+GEN = '4' * 32
+MANIFESTS = {s: json.dumps(dict(schemaVersion=2, mediaType=g.MANIFEST_TYPES[0],
+    config={'digest': 'sha256:' + i * 64}, layers=[])).encode()
+    for s, i in zip(g.SERVICES, '123', strict=True)}
+PINS = {s: dict(manifest='sha256:' + hashlib.sha256(raw).hexdigest(),
+    config_digest=json.loads(raw)['config']['digest'], image_entrypoint=None,
+    image_cmd=['synthetic-default'], argv=sum(g.STARTUP[s], [])) for s, raw in MANIFESTS.items()}
 SEALS = {sha: dict(base=g.BASE, green_contract=g.FIRST, artifact_sha256='c' * 64,
                    artifact_id=1, images=PINS) for sha in (A, B)}
 ENV = {k: 'synthetic-$x-${NAME}' for k in g.REQUIRED}
@@ -31,11 +40,17 @@ class FakeDocker:
         self.root = root
         self.calls = []
         self.sequence = 0
-        self.net = None
+        self.net: dict | None = None
         self.containers = []
         self.foreign_ports = {}
         self.carrier = False
         self.fail_up = False
+        self.image_override = {}
+        self.inspect_override = {}
+        self.render_override: Callable[[dict], None] | None = None
+        self.running_override: Callable[[dict], None] | None = None
+        self.after_mutation: Callable[[], None] | None = None
+        self.partial_count: int | None = None
         self.blue = {'api': 'retained-api', 'worker': 'sole-worker', 'migrate': 'exited'}
 
     def __call__(self, *argv):
@@ -50,7 +65,7 @@ class FakeDocker:
         args = argv[1:]
         if args[:2] == ('ps', '-aq'):
             if '--filter' in args and args[-1].startswith('name='):
-                return ''
+                return '\n'.join(c['Id'] for c in self.containers if args[-1] == f"name=^{c['Name']}$")
             ids = [c['Id'] for c in self.containers]
             if '--filter' not in args:
                 ids += ['retained-api', 'sole-worker', 'exited']
@@ -58,9 +73,9 @@ class FakeDocker:
         if args[:2] == ('ps', '-q'):
             return 'carrier-id' if self.carrier else ''
         if args[:2] == ('network', 'ls'):
-            return 'net-id' if self.net else ''
+            return NET_ID if self.net else ''
         if args[:2] == ('network', 'inspect'):
-            assert args[2:] == ('net-id',)
+            assert args[2:] == (NET_ID,)
             return json.dumps([self.net])
         if args[:3] == ('container', 'inspect', '--format'):
             assert args[3] == '{{json .HostConfig.PortBindings}}'
@@ -68,48 +83,78 @@ class FakeDocker:
         if args[:2] == ('container', 'inspect'):
             assert set(args[2:]) == {c['Id'] for c in self.containers}
             return json.dumps(self.containers)
+        if args[:3] == ('container', 'rm', '--force'):
+            (cid,) = args[3:]
+            assert self.net
+            self.net['Containers'].pop(cid, None)
+            self.containers = [c for c in self.containers if c['Id'] != cid]
+            if self.after_mutation:
+                self.after_mutation()
+            return ''
+        if args[:2] == ('network', 'rm'):
+            assert args[2:] == (NET_ID,) and not self.containers
+            self.net = None
+            return ''
         if args[:2] == ('image', 'inspect'):
-            ref = args[2]
+            assert args[2:4] == ('--platform', 'linux/amd64')
+            ref = args[4]
             svc = ref.split(':')[0].rsplit('-', 1)[-1]
             sha = ref.split(':')[1].split('@')[0]
             pin = PINS[svc]
-            return json.dumps([{'Id': pin['id'], 'Os': 'linux', 'Architecture': 'amd64',
-                                'Config': {'Labels': {'org.opencontainers.image.revision': sha}},
-                                'RepoDigests': [ref.split(':')[0] + '@' + pin['digest']]}])
-        assert args[:9] == ('compose', '--project-name', g.PROJECT, '--project-directory', str(self.root),
-                            '--env-file', '/dev/null', '-f', str(self.root / 'compose.json')), args
-        if args[9:] == ('config', '--quiet'):
-            return ''
-        assert args[9:] == ('up', '-d', '--no-build', '--pull', 'never', '--no-deps',
-                            '--force-recreate', *g.SERVICES), args
+            return json.dumps([{'Id': pin['manifest'], 'Os': 'linux', 'Architecture': 'amd64',
+                                'Descriptor': {'digest': pin['manifest'], 'mediaType': g.MANIFEST_TYPES[0]},
+                                'Config': {'Labels': {'org.opencontainers.image.revision': sha},
+                                           'Cmd': pin['image_cmd'], **self.image_override},
+                                'RepoDigests': [ref.split(':')[0] + '@' + pin['manifest']], **self.inspect_override}])
+        assert args[:8] == ('compose', '--project-name', g.PROJECT, '--project-directory', str(self.root),
+                            '--env-file', '/dev/null', '-f'), args
+        model = json.loads(Path(args[8]).read_text())
+        if args[9:] == ('config', '--format', 'json'):
+            rendered = dict(name=g.PROJECT, **model)
+            for name, service in rendered['services'].items():
+                service['networks'] = {'app': None}
+                if name in g.PORTS:
+                    service['ports'] = [dict(mode='ingress', host_ip='127.0.0.1', target=80,
+                                             published=str(g.PORTS[name]), protocol='tcp')]
+            if self.render_override:
+                self.render_override(rendered)
+            return json.dumps(rendered)
+        assert args[8] == str(self.root / 'compose.json')
+        assert args[9:] == ('up', '-d', '--no-build', '--pull', 'never', '--no-deps', *g.SERVICES), args
+        assert not self.containers
         if self.fail_up:
             raise g.Hold('Injected interrupted apply')
         self.sequence += 1
-        model = json.loads((self.root / 'compose.json').read_text())
         net = model['networks']['app']
         members = {}
         ipam = [{k.capitalize(): v for k, v in item.items()} for item in net['ipam']['config']]
-        self.net = dict(Id='net-id', Name=net['name'], Driver='bridge', Scope='local', Options=net['driver_opts'],
+        self.net = dict(Id=NET_ID, Name=net['name'], Driver='bridge', Scope='local', Options=net['driver_opts'],
                         IPAM={'Config': ipam}, EnableIPv6=False, Internal=False,
                         Labels={**net['labels'], 'com.docker.compose.project': g.PROJECT,
                                 'com.docker.compose.network': 'app'}, Containers=members)
         self.containers = []
         for svc, model_svc in model['services'].items():
-            cid = f'{self.sequence}-{svc}'
+            cid = hashlib.sha256(f'{self.sequence}-{svc}'.encode()).hexdigest()
             members[cid] = {}
             labs = {**model_svc['labels'], **{'com.docker.compose.' + k: v for k, v in {
                 'service': svc, 'project': g.PROJECT, 'oneoff': 'False', 'container-number': '1',
                 'project.working_dir': str(self.root), 'project.config_files': str(self.root / 'compose.json'),
             }.items()}}
             binds = {'80/tcp': [{'HostIp': '127.0.0.1', 'HostPort': str(g.PORTS[svc])}]} if svc in g.PORTS else {}
-            endpoint = dict(NetworkID='net-id', EndpointID=cid, GlobalIPv6Address='', Aliases=[svc])
+            endpoint = dict(NetworkID=NET_ID, EndpointID=cid, GlobalIPv6Address='', Aliases=[svc])
             self.containers.append(dict(
-                Id=cid, Image=PINS[svc]['id'], Name=f'/{g.PROJECT}-{svc}-1', Mounts=[],
-                Config=dict(Labels=labs, Image=model_svc['image']), State=dict(Running=True, Pid=100, StartedAt=cid),
+                Id=cid, Image=PINS[svc]['manifest'], Name=f'/{g.PROJECT}-{svc}-1', Mounts=[],
+                Config=dict(Labels=labs, Image=model_svc['image'], Entrypoint=model_svc['entrypoint'],
+                            Cmd=model_svc['command']), State=dict(Running=True, Status='running', Pid=100, StartedAt=cid),
+                Path=model_svc['entrypoint'][0], Args=model_svc['command'],
                 NetworkSettings=dict(Ports=binds, Networks={g.NETWORK: endpoint}),
-                HostConfig=dict(Privileged=False, RestartPolicy={'Name': 'no'}, PortBindings=binds),
-                ImageManifestDescriptor={'digest': PINS[svc]['manifest']},
+                HostConfig=dict(NetworkMode=g.NETWORK, Privileged=False, RestartPolicy={'Name': 'no'}, PortBindings=binds),
+                ImageManifestDescriptor={'digest': PINS[svc]['manifest'], 'mediaType': g.MANIFEST_TYPES[0], 'platform': PLATFORM},
             ))
+            if self.running_override:
+                self.running_override(self.containers[-1])
+            if len(self.containers) == self.partial_count:
+                raise g.Hold('Injected partial recreate')
         return ''
 
 
@@ -123,6 +168,10 @@ class Transaction(unittest.TestCase):
         self.fake = FakeDocker(self.root)
         self.d = g.Docker(self.fake, self.root)
         self.probes = []
+        for svc, raw in MANIFESTS.items():
+            manifest = self.root / f"manifest-{PINS[svc]['manifest'][7:]}.json"
+            manifest.write_bytes(raw)
+            manifest.chmod(0o600)
         orig = os.fstat
         if os.geteuid() != 0:
             def root_stat(fd):
@@ -148,11 +197,152 @@ class Transaction(unittest.TestCase):
     def assert_no_up(self):
         self.assertFalse(any('up' in call for call in self.fake.calls))
 
+    def test_preflight_rejects_unreviewed_image_cmd(self):
+        self.fake.image_override = {'Cmd': ['migrate']}
+        self.prepare('stage', A)
+        with self.assertRaisesRegex(g.Hold, 'image defaults mismatch'):
+            self.apply('stage', A)
+        self.assert_no_up()
+
+    def test_pending_status_after_readiness_failure_is_read_only(self):
+        self.prepare('stage', A)
+        with self.assertRaisesRegex(g.Hold, 'readiness interrupted'):
+            g.transaction(self.d, 'stage', A, SEALS, lambda _: g.require(False, 'readiness interrupted'))
+        before = (self.root / 'state.json').read_bytes()
+        result = self.apply('status', A)
+        self.assertEqual(result['status'], 'pending')
+        self.assertEqual((self.root / 'state.json').read_bytes(), before)
+
+    def mutations(self):
+        return [c for c in self.fake.calls if 'up' in c or 'rm' in c]
+
+    def prepare_recovery(self, action, attempted):
+        status = self.apply('status', attempted)
+        target = status['restore_sha'] if action == 'recover' else None
+        env_hash = g.private_json(self.root / f'api-{target}.json')[1] if target else None
+        g.save(self.root / 'recovery.json', dict(action=action, from_sha=attempted, to_sha=target,
+               env_sha256=env_hash, expires=int(time.time()) + 60, generation=status['generation'],
+               inventory=status['inventory'],
+               gates={key: 'fixture' for key in (*g.GATES, 'separate_green_recovery_approval')}))
+
+    def test_preflight_identity_and_profile_rejections(self):
+        for override in ({'Architecture': 'arm64'}, {'Descriptor': None},
+                         {'Id': PINS['api']['config_digest']}, {'Descriptor': {'digest': PINS['timesheet']['manifest']}}):
+            with self.subTest(override=override):
+                self.fake.inspect_override = override
+                self.prepare('stage', A)
+                with self.assertRaisesRegex(g.Hold, 'manifest or config identity mismatch'):
+                    self.apply('stage', A)
+        self.fake.inspect_override = {}
+        pins = {**PINS, 'api': {**PINS['api'], 'config_digest': 'sha256:' + 'e' * 64}}
+        with self.assertRaisesRegex(g.Hold, 'manifest or config identity mismatch'):
+            g.transaction(self.d, 'stage', A, {A: {**SEALS[A], 'images': pins}}, self.probes.append)
+        for change in (lambda m: m['services'].update(worker={}),
+                       lambda m: m['services']['api'].update(profiles=['migrate']),
+                       lambda m: m['services']['api'].update(entrypoint=['migrate'])):
+            self.fake.render_override = change
+            with self.assertRaisesRegex(g.Hold, 'Unexpected Compose|Unexpected rendered'):
+                self.apply('stage', A)
+        self.assertEqual(self.mutations(), [])
+        self.assertFalse((self.root / 'state.json').exists())
+
+    def test_effective_path_mismatch_is_never_verified(self):
+        self.fake.running_override = lambda c: c.update(Path='/wrong')
+        self.prepare('stage', A)
+        with self.assertRaisesRegex(g.Hold, 'sealed image and startup'):
+            self.apply('stage', A)
+        self.assertEqual(self.probes, [])
+        self.assertEqual(g.private_json(self.root / 'state.json')[0]['status'], 'pending')
+
+    def test_partial_update_and_interrupted_recovery_require_new_receipts(self):
+        blue = self.fake.blue.copy()
+        self.prepare('stage', A)
+        first = self.apply('stage', A)
+        self.prepare('update', B, A)
+        self.fake.partial_count = 1
+        with self.assertRaisesRegex(g.Hold, 'partial recreate'):
+            self.apply('update', B)
+        status = self.apply('status', B)
+        self.assertEqual((status['status'], status['restore_sha']), ('pending', A))
+        self.assertEqual(set(status['inventory']['services']), {'api'})
+        self.fake.calls.clear()
+        with self.assertRaises(FileNotFoundError):
+            self.apply('recover', B)
+        self.assertEqual(self.mutations(), [])
+        self.prepare_recovery('recover', B)
+        with self.assertRaisesRegex(g.Hold, 'partial recreate'):
+            self.apply('recover', B)
+        self.assertFalse((self.root / 'recovery.json').exists())
+        self.fake.partial_count = None
+        self.prepare_recovery('recover', B)
+        restored = self.apply('recover', B)
+        self.assertEqual(restored['network'], first['network'])
+        self.assertEqual(self.apply('status', A)['status'], 'verified')
+        self.assertEqual(self.probes, [A, A])
+        self.assertEqual(self.fake.blue, blue)
+
+    def test_first_stage_withdraw_after_full_recreate_before_readiness(self):
+        self.prepare('stage', A)
+        with self.assertRaisesRegex(g.Hold, 'readiness interrupted'):
+            g.transaction(self.d, 'stage', A, SEALS, lambda _: g.require(False, 'readiness interrupted'))
+        self.prepare_recovery('withdraw', A)
+        self.assertEqual(self.apply('withdraw', A), g.EMPTY)
+        self.assertEqual(self.apply('status', A)['status'], 'withdrawn')
+        self.assertFalse((self.root / 'recovery.json').exists())
+
+    def test_stopped_created_container_can_be_withdrawn_but_not_adopted(self):
+        self.prepare('stage', A)
+        self.fake.partial_count = 1
+        with self.assertRaisesRegex(g.Hold, 'partial recreate'):
+            self.apply('stage', A)
+        c = self.fake.containers[0]
+        c['State'].update(Running=False, Status='created', Pid=0)
+        c['NetworkSettings'].update(Networks={}, Ports=None)
+        assert self.fake.net is not None
+        self.fake.net['Containers'].clear()
+        self.prepare_recovery('withdraw', A)
+        before = c['Config']['Labels'][g.GENERATION]
+        c['Config']['Labels'][g.GENERATION] = '9' * 32
+        self.fake.calls.clear()
+        with self.assertRaisesRegex(g.Hold, 'sealed image and startup'):
+            self.apply('withdraw', A)
+        self.assertEqual(self.mutations(), [])
+        c['Config']['Labels'][g.GENERATION] = before
+        self.assertEqual(self.apply('withdraw', A), g.EMPTY)
+
+    def test_expiry_between_removals_preserves_recoverable_pending(self):
+        self.prepare('stage', A)
+        self.apply('stage', A)
+        self.prepare('update', B, A, expires=110)
+        self.fake.calls.clear()
+        with patch.object(g.time, 'time', return_value=100) as clock:
+            self.fake.after_mutation = lambda: setattr(clock, 'return_value', 111)
+            with self.assertRaisesRegex(g.Hold, 'expired owner operation receipt'):
+                self.apply('update', B)
+        self.fake.after_mutation = None
+        self.assertEqual(len(self.mutations()), 1)
+        self.assertEqual(len(self.apply('status', B)['inventory']['services']), 2)
+        self.prepare_recovery('recover', B)
+        self.apply('recover', B)
+
+    def test_expiry_at_final_up_boundary_blocks_start(self):
+        self.prepare('stage', A, expires=110)
+        checks = self.d.check_images
+        with patch.object(g.time, 'time', return_value=100) as clock:
+            def expire_on_final_image_check(*args):
+                checks(*args)
+                if (self.root / 'state.json').exists():
+                    clock.return_value = 111
+            with patch.object(self.d, 'check_images', side_effect=expire_on_final_image_check):
+                with self.assertRaisesRegex(g.Hold, 'expired owner operation receipt'):
+                    self.apply('stage', A)
+        self.assertEqual(self.mutations(), [])
+
     def test_stage_update_rollback(self):
         blue = self.fake.blue.copy()
         self.prepare('stage', A)
         first = self.apply('stage', A)
-        self.assertEqual(self.apply('status', A), first)
+        self.assertEqual(self.apply('status', A)['inventory'], first)
         self.assertFalse((self.root / 'apply.json').exists())
         self.prepare('update', B, A)
         second = self.apply('update', B)
@@ -272,37 +462,32 @@ class SyntheticReadiness(unittest.TestCase):
                 g.readiness(A)
 
 
-@unittest.skipUnless(os.getenv('GREEN530_OFFLINE_COMPOSE') == '1', 'opt in to local Compose parser (no Docker socket)')
 class OfflineCompose(unittest.TestCase):
     def test_effective_model(self):
+        binary = os.getenv('GREEN530_COMPOSE_BIN')
+        if not binary:
+            self.skipTest('SKIPPED: pinned offline Compose not requested (set GREEN530_COMPOSE_BIN)')
+        path = Path(binary)
+        checksum = 'a0298760c9772d2c06888fc8703a487c94c3c3b0134adeef830742a2fc7647b4'
+        if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
+            self.fail('UNAVAILABLE: pinned Compose executable missing')
+        with path.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if digest != checksum:
+            self.fail('UNAVAILABLE: Compose binary checksum mismatch (expected Linux x86_64 v5.1.3)')
         with tempfile.TemporaryDirectory() as parent:
             root = Path(parent)
             compose = root / 'synthetic.json'
-            compose.write_text(json.dumps(g.model(A, PINS, ENV)))
+            desired = g.model(A, PINS, ENV, GEN, GEN)
+            compose.write_text(json.dumps(desired))
             socket = f'unix://{root / "absent.sock"}'
-            result = subprocess.run(['/usr/bin/docker', '--host', socket, 'compose', '--project-name', g.PROJECT,
-                                     '--project-directory', parent, '--env-file', '/dev/null', '-f', str(compose),
-                                     'config', '--format', 'json'], cwd=parent,
-                                    env={'HOME': parent, 'PATH': '/usr/bin:/bin', 'DOCKER_HOST': socket},
+            result = subprocess.run([binary, '--project-name', g.PROJECT, '--project-directory', parent,
+                                     '--env-file', '/dev/null', '-f', str(compose), 'config', '--format', 'json'],
+                                    cwd=parent, env={'HOME': parent, 'PATH': '/usr/bin:/bin', 'DOCKER_HOST': socket},
                                     capture_output=True, check=True, timeout=20)
             model = json.loads(result.stdout)
-            self.assertEqual(model['name'], g.PROJECT)
-            self.assertEqual(set(model['services']), set(g.SERVICES))
-            self.assertFalse(model.get('volumes'))
-            services = model['services']
-            self.assertFalse(services['api'].get('ports'))
-            # Compose re-escapes dollars when serializing config for reuse as input.
-            self.assertEqual(services['api']['environment']['DATABASE_URL'], ENV['DATABASE_URL'].replace('$', '$$'))
-            self.assertEqual(set(model['networks']), {'app'})
-            for name, service in services.items():
-                self.assertEqual(service['image'], g.image_ref(name, A, PINS[name]))
-                self.assertEqual(service['labels']['traefik.enable'], 'false')
-                self.assertFalse(service.get('build') or service.get('volumes'))
-                if name != 'api':
-                    self.assertFalse(service.get('environment'))
-                    (port,) = service['ports']
-                    self.assertEqual((port['host_ip'], port['published'], port['target']),
-                                     ('127.0.0.1', str(g.PORTS[name]), 80))
+            g.check_render(model, desired)
+            self.assertFalse(Path(socket.removeprefix('unix://')).exists())
 
 
 class Contract(unittest.TestCase):
@@ -311,9 +496,7 @@ class Contract(unittest.TestCase):
             g.release(g.FIRST, {})
 
     def test_fixed_model(self):
-        images = {s: {'digest': 'sha256:' + 'a'*64, 'id': 'sha256:' + 'b'*64,
-                      'manifest': 'sha256:' + 'c'*64} for s in g.SERVICES}
-        model = g.model(g.FIRST, images, {key: 'synthetic' for key in g.REQUIRED})
+        model = g.model(A, PINS, ENV, GEN, GEN)
         self.assertEqual(set(model['services']), {'api', 'frontend', 'timesheet'})
         self.assertNotIn('ports', model['services']['api'])
         self.assertTrue(all(x['labels']['traefik.enable'] == 'false'
