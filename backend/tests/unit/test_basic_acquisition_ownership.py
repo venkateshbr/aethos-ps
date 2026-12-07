@@ -88,6 +88,8 @@ async def test_basic_acquisition_retains_transport_close(
     # Run the real configured client factory and Langfuse OpenAI wrapper;
     # only its telemetry sink and the SDK HTTP client's wire are inert.
     telemetry = Mock()
+    monkeypatch.setattr(base, '_langfuse_client', None)
+    monkeypatch.setattr(base, 'LangfuseGetClient', Mock(return_value=telemetry))
     monkeypatch.setattr(langfuse_openai, 'get_client', Mock(return_value=telemetry))
     for key in ('LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY', 'LANGFUSE_BASE_URL',
                 'LANGFUSE_TRACING_ENABLED', 'LANGFUSE_SAMPLE_RATE'):
