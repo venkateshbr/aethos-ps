@@ -21,6 +21,7 @@ from app.api.v1.endpoints import atlas_tools
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.core.paired_stop import paired_stop, stop_phase
 from app.core.rate_limit import RateLimitMiddleware, RateLimitRule, build_rate_limiter
 from app.core.tenant import TenantMiddleware
 from app.services.operational_telemetry import telemetry
@@ -64,6 +65,7 @@ class RequestTelemetryMiddleware(BaseHTTPMiddleware):
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan: setup → yield → teardown."""
     configure_logging()
+    paired = getattr(app.state, "green530_paired", False) is True
 
     # Open the Procrastinate connector if a DATABASE_URL is configured.
     # Degrades gracefully when unset (dev / test envs without the queue).
@@ -72,17 +74,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             from app.workers.procrastinate_app import app as queue_app
             await queue_app.open_async()
-        except asyncio.CancelledError:
-            # The connector can own a pool before open(wait=True) completes.
-            # Roll back partial startup in the same lifespan task.
-            if getattr(app.state, "green530_paired", False) is True and queue_app is not None:
-                await queue_app.close_async()
-            raise
-        except Exception as exc:
+        except (asyncio.CancelledError, Exception) as exc:
+            if paired and queue_app is not None:
+                # Publish ownership before the first rollback await. Paired
+                # stop may cancel entry, but never an already-started close.
+                if state := paired_stop.get():
+                    state.rollback_started = True
+                    if not isinstance(exc, asyncio.CancelledError):
+                        state.fail(exc)
+                        state.note_trigger("queue open failure")
+                stop_phase("queue rollback")
+                try:
+                    await queue_app.close_async()
+                except asyncio.CancelledError as rollback:
+                    # An internally cancelled close is not a settled rollback.
+                    raise RuntimeError("queue rollback cancelled") from rollback
+                except Exception as rollback:
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise rollback from exc
+                    raise exc from ExceptionGroup("queue rollback failed", [rollback])
+                raise
+            if isinstance(exc, asyncio.CancelledError) or paired:
+                raise
             import logging as _logging
             queue_logger = _logging.getLogger(__name__)
-            if getattr(app.state, "green530_paired", False) is True and queue_app is not None:
-                await queue_app.close_async()
             if _queue_required(settings):
                 queue_logger.error(
                     "Required Procrastinate connector failed to open — "
@@ -100,14 +115,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
-        if getattr(app.state, "green530_paired", False) is True:
+        if paired:
             from app.agents.base import shutdown_langfuse
 
+            failures = []
+            stop_phase("queue teardown")
             try:
                 if queue_app is not None:
                     await queue_app.close_async()
-            finally:
+            except Exception as exc:
+                exc.add_note("green530 phase: queue teardown")
+                failures.append(exc)
+            except asyncio.CancelledError as exc:
+                failures.append(RuntimeError("queue teardown cancelled"))
+                failures[-1].__cause__ = exc
+            try:
                 shutdown_langfuse()
+            except Exception as exc:
+                failures.append(exc)
+            if failures:
+                raise ExceptionGroup("green530 shared teardown failed", failures)
         else:
             if queue_app is not None:
                 try:

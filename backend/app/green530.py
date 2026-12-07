@@ -11,11 +11,12 @@ import signal
 import socket
 import ssl
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from contextvars import copy_context
 from enum import Enum, auto
 from pathlib import Path
-from threading import Timer
+from threading import Event, Thread, Timer
 from typing import NoReturn
 
 from fastapi import FastAPI
@@ -26,6 +27,7 @@ from uvicorn import Config, Server
 
 from app.api.v1.endpoints import atlas_tools
 from app.core.config import settings
+from app.core.paired_stop import PairedStop, paired_stop, stop_phase
 from app.core.stream_lifecycle import (
     PairedRequest,
     PairedRequestBoundary,
@@ -159,19 +161,54 @@ def _bind(stack: ExitStack, ip: str, port: int) -> socket.socket:
     return sock
 
 
-def _failed_stop(_phase: str) -> NoReturn:
-    # A second cancellation (including asyncio.run's blanket cancellation)
-    # could interrupt ongoing finalizers. Fail the process without triggering
-    # lifespan/atexit cleanup while resource ownership is still outstanding.
-    # Exit before attempting potentially blocking logs or telemetry flushes.
-    os._exit(70)
+def _hard_reporter() -> Callable[[bytes], None]:
+    """Start before interpreter shutdown forbids creating new threads."""
+    ready = Event()
+    settled = Event()
+    payload = b""
+
+    def write() -> None:
+        ready.wait()
+        try:
+            os.write(2, payload)
+        except OSError:
+            pass
+        finally:
+            settled.set()
+
+    Thread(target=write, daemon=True, name="green530 hard reporter").start()
+
+    def report(line: bytes) -> None:
+        nonlocal payload
+        payload = line
+        ready.set()
+        settled.wait(0.02)
+
+    return report
+
+
+def _failed_stop(phase: str) -> NoReturn:
+    # Don't unwind live ownership or risk blocking on logging or stderr.
+    state = paired_stop.get()
+    primary = type(state.primary).__name__ if state and state.primary is not None else "none"
+    line = (
+        f"green530 hard stop: boundary={phase}; phase={state.phase if state else phase}; "
+        f"trigger={state.trigger if state else 'none'}; primary_type={primary}; "
+        f"interrupts={','.join(state.interrupts) if state else ''}; "
+        f"failure_phase={state.failure_phase if state else 'none'}\n"
+    ).encode()
+    try:
+        report = state.report_hard_failure if state else None
+        (report or _hard_reporter())(line)
+    finally:
+        os._exit(70)
 
 
 @contextmanager
 def _watchdog(seconds: float, phase: str) -> Iterator[None]:
     # Backstop for blocking synchronous calls (notably telemetry flush). The
     # operator stop budget still must cover a wedged interpreter/native code.
-    timer = Timer(seconds, _failed_stop, (phase,))
+    timer = Timer(seconds, copy_context().run, (_failed_stop, phase))
     timer.daemon = True
     timer.start()
     try:
@@ -185,10 +222,11 @@ async def _drain(active: dict[asyncio.Task[None], PairedRequest]) -> bool:
     # shared resources. Wait on the full request task, not the server loop.
     if not active:
         return False
+    stop_phase("request drain")
     _, pending = await asyncio.wait(tuple(active), timeout=DRAIN_SECONDS)
     if not pending:
         return False
-    logger.warning("green530 drain grace expired; stopping streams and joining admitted work")
+    stop_phase("request finalizers")
     for task in pending:
         if request := active.get(task):
             request.cancel()
@@ -199,6 +237,15 @@ async def _drain(active: dict[asyncio.Task[None], PairedRequest]) -> bool:
 
 
 async def serve(broker_ip: str) -> StopOutcome:
+    state = paired_stop.get() or PairedStop()
+    token = paired_stop.set(state)
+    try:
+        return await _serve(broker_ip, state)
+    finally:
+        paired_stop.reset(token)
+
+
+async def _serve(broker_ip: str, state: PairedStop) -> StopOutcome:
     broker_ip = private_ipv4(broker_ip)
     if not settings.aethos_hermes_tool_token.strip():
         raise RuntimeError("green broker bearer is required")
@@ -213,14 +260,26 @@ async def serve(broker_ip: str) -> StopOutcome:
     active: dict[asyncio.Task[None], PairedRequest] = {}
     loop = asyncio.get_running_loop()
 
-    def request_stop() -> None:
+    def fence() -> None:
         ready.clear()
         stop.set()
 
+    def request_stop(signum: signal.Signals) -> None:
+        state.interrupt(signum.name)
+        fence()
+
     with ExitStack() as stack:
         for signum in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(signum, request_stop)
+            loop.add_signal_handler(signum, lambda sig=signum: request_stop(sig))
             stack.callback(loop.remove_signal_handler, signum)
+        deadline = loop.time() + STARTUP_SECONDS
+        # Keep the original clock armed through any pre-ready rollback.
+        startup_guard = stack.enter_context(ExitStack())
+        startup_guard.enter_context(_watchdog(
+            STARTUP_SECONDS + WORKER_STOP_SECONDS + TEARDOWN_SECONDS + 1,
+            "startup and rollback",
+        ))
+        stop_phase("listener setup")
         # Bind both exact tuples before either socket accepts requests. No
         # wildcard/port fallback if the callback address is absent or occupied.
         sockets = (_bind(stack, "0.0.0.0", WEB_PORT), _bind(stack, broker_ip, BROKER_PORT))
@@ -238,18 +297,21 @@ async def serve(broker_ip: str) -> StopOutcome:
                 started.set()
                 await teardown.wait()
 
-        async def run_listener(server: _ControlledServer, sock: socket.socket) -> None:
+        async def run_listener(name: str, server: _ControlledServer, sock: socket.socket) -> None:
             try:
                 await server.serve(sockets=[sock])
             finally:
                 # Before task completion, not when the supervisor wakes up.
+                if not stop.is_set():
+                    state.note_trigger(f"{name} listener exit")
                 ready.clear()
 
         async def start_pair() -> None:
             await started.wait()
+            stop_phase("listener startup")
             workers.extend(
-                asyncio.create_task(run_listener(server, sock))
-                for server, sock in zip(servers, sockets, strict=True)
+                asyncio.create_task(run_listener(name, server, sock))
+                for name, server, sock in zip(("web", "broker"), servers, sockets, strict=True)
             )
             while not all(server.started for server in servers):
                 check_workers()
@@ -263,41 +325,55 @@ async def serve(broker_ip: str) -> StopOutcome:
                     raise RuntimeError("green API listener exited without a stop request")
 
         workers: list[asyncio.Task[None]] = []
-        deadline = loop.time() + STARTUP_SECONDS
+        stop_phase("lifespan startup")
         lifespan = asyncio.create_task(shared_lifespan(), name="green530 lifespan")
         boot = asyncio.create_task(start_pair())
         stopper = asyncio.create_task(stop.wait())
+        primary: BaseException | None = None
+        pre_ready = False
+        teardown_error: Exception | None = None
         try:
-            with _watchdog(STARTUP_SECONDS + TEARDOWN_SECONDS + WORKER_STOP_SECONDS, "startup"):
-                finished, _ = await asyncio.wait(
-                    (lifespan, boot, stopper),
-                    timeout=max(0, deadline - loop.time()),
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if lifespan in finished:
-                    lifespan.result()
-                    raise RuntimeError("green API lifespan exited during startup")
-                if stop.is_set():
-                    logger.warning("green530 stopped before paired readiness")
-                    return StopOutcome.STOPPED_BEFORE_READY
+            finished, _ = await asyncio.wait(
+                (lifespan, boot, stopper),
+                timeout=max(0, deadline - loop.time()),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if lifespan in finished:
+                lifespan.result()
+                raise RuntimeError("green API lifespan exited during startup")
+            if stop.is_set():
+                check_workers()
+                pre_ready = True
+            else:
                 if boot not in finished:
+                    state.interrupt("startup deadline")
                     raise TimeoutError("green API startup timed out")
                 boot.result()
                 check_workers()
                 if loop.time() >= deadline:
+                    state.interrupt("startup deadline")
                     raise TimeoutError("green API startup timed out before readiness commit")
                 ready.set()
-            finished, _ = await asyncio.wait(
-                (*workers, stopper), return_when=asyncio.FIRST_COMPLETED
-            )
-            if any(worker in finished or worker.done() for worker in workers):
-                check_workers()
+                stop_phase("serving")
+                startup_guard.close()
+            if not pre_ready:
+                finished, _ = await asyncio.wait(
+                    (*workers, stopper), return_when=asyncio.FIRST_COMPLETED
+                )
+                if any(worker in finished or worker.done() for worker in workers):
+                    check_workers()
+        except BaseException as exc:
+            primary = exc
+            state.fail(exc)
+            state.note_trigger(f"{state.phase} failure")
         finally:
-            request_stop()
+            fence()
             with _watchdog(
                 WORKER_STOP_SECONDS + DRAIN_SECONDS + FINALIZER_SECONDS + TEARDOWN_SECONDS + 1,
                 "paired shutdown",
             ):
+                if not state.rollback_started:
+                    stop_phase("listener loops")
                 boot.cancel()
                 stopper.cancel()
                 await asyncio.gather(boot, stopper, return_exceptions=True)
@@ -317,16 +393,37 @@ async def serve(broker_ip: str) -> StopOutcome:
                         _failed_stop("listener loops")
                 forced = await _drain(active)
                 if started.is_set():
+                    stop_phase("shared teardown")
                     teardown.set()
-                elif not lifespan.done():
+                elif not lifespan.done() and not state.rollback_started:
+                    stop_phase("startup cancellation")
                     lifespan.cancel()
                 _, pending = await asyncio.wait((lifespan,), timeout=TEARDOWN_SECONDS)
                 if pending:
-                    _failed_stop("lifespan rollback or teardown")
+                    _failed_stop(state.phase)
                 if not lifespan.cancelled():
-                    lifespan.result()
+                    try:
+                        lifespan.result()
+                    except Exception as exc:
+                        teardown_error = exc
                 # Also retrieve secondary worker exceptions on paired failure.
                 await asyncio.gather(*workers, return_exceptions=True)
+        if state.primary is not None and state.primary is not primary:
+            # The queue failed before a subsequent deadline or signal.
+            if primary is not None:
+                state.primary.add_note(f"green530 secondary startup error: {type(primary).__name__}")
+            primary = state.primary
+        if primary is not None:
+            primary.add_note(f"green530 trigger: {state.trigger}; interrupts={state.interrupts}")
+            if teardown_error is not None and teardown_error is not primary:
+                raise primary from teardown_error
+            raise primary
+        if teardown_error is not None:
+            state.fail(teardown_error)
+            teardown_error.add_note(f"green530 trigger: {state.trigger}")
+            raise teardown_error
+        if pre_ready:
+            return StopOutcome.STOPPED_BEFORE_READY
         return StopOutcome.DRAIN_GRACE_EXPIRED if forced else StopOutcome.CLEAN
 
 
@@ -346,11 +443,16 @@ def main() -> None:
             return await serve(args.broker_ip)
         finally:
             # Remain armed through Runner cleanup and interpreter exit.
-            exit_timer = Timer(EXIT_SECONDS, _failed_stop, ("process exit",))
+            exit_timer = Timer(EXIT_SECONDS, copy_context().run, (_failed_stop, "process exit"))
             exit_timer.daemon = True
             exit_timer.start()
 
-    outcome = asyncio.run(run(), loop_factory=_paired_loop)
+    state = PairedStop(report_hard_failure=_hard_reporter())
+    token = paired_stop.set(state)
+    try:
+        outcome = asyncio.run(run(), loop_factory=_paired_loop)
+    finally:
+        paired_stop.reset(token)
     if outcome is not StopOutcome.CLEAN:
         logger.warning("green530 process outcome: %s", outcome.name)
         raise SystemExit(75)

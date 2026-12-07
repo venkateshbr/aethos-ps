@@ -6,6 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 
+import httpx
 from anyio import CancelScope
 from starlette.responses import Response, StreamingResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -115,6 +116,26 @@ def stream_cleanup() -> Iterator[None]:
                 request.cleaning -= 1
     else:
         yield
+
+
+class _OwnedResponseStream(httpx.AsyncByteStream):
+    def __init__(self, stream: httpx.AsyncByteStream) -> None:
+        self._stream = stream
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return aiter(self._stream)
+
+    async def aclose(self) -> None:
+        with stream_cleanup():
+            await self._stream.aclose()
+
+
+def own_httpx_response_close(response: object) -> None:
+    """Install before iteration: both HTTPX and SDKs can close inside a read."""
+    if paired_request.get() is not None and isinstance(response, httpx.Response):
+        stream = response.stream
+        if isinstance(stream, httpx.AsyncByteStream) and not isinstance(stream, _OwnedResponseStream):
+            response.stream = _OwnedResponseStream(stream)
 
 
 @contextmanager

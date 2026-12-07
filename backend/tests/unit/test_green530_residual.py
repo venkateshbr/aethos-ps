@@ -1,9 +1,13 @@
 """Offline regression probes through real pinned transport and SDK paths."""
 import asyncio
+import atexit
 import signal
+import sys
+import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -15,13 +19,16 @@ from app import green530, main
 from app.agents import base
 from app.agents.copilot.graph import CopilotAgent
 from app.core.stream_lifecycle import OwnedStreamingResponse, PairedRequest, paired_request
+from app.services.hermes_client import HermesClient
 from app.workers import procrastinate_app
-from tests.unit.test_green530_lifecycle import pair  # noqa: F401
+from tests.unit.test_green530_lifecycle import pair as pair
 
 
 @pytest.mark.parametrize('trigger', ['signal', 'deadline'])
 @pytest.mark.parametrize('result', ['settled', 'errored', 'blocked'])
-async def test_open_error_already_rolling_back(pair, monkeypatch, trigger, result):
+async def test_open_error_already_rolling_back(
+    pair: Any, monkeypatch: pytest.MonkeyPatch, trigger: str, result: str,
+) -> None:
     _, sockets, _, handlers = pair
     entered, release, interrupted = (asyncio.Event() for _ in range(3))
     open_error = RuntimeError('inert open failure')
@@ -110,7 +117,9 @@ async def test_basic_pinned_sdk_close(monkeypatch, trigger, terminator):
     transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=body_bytes))
     async with httpx.AsyncClient(transport=transport, trust_env=False) as http_client:
         client = AsyncOpenAI(api_key='synthetic', base_url='https://fixture.invalid', http_client=http_client)
-        agent = SimpleNamespace(client=client, _model_chain=lambda: ['fixture'], _openai_tools=list)
+        agent = Mock(spec=CopilotAgent, client=client)
+        agent._model_chain.return_value = ['fixture']
+        agent._openai_tools.return_value = []
 
         async def body() -> AsyncIterator[str]:
             turn = await CopilotAgent._stream_one_turn(agent, [])
@@ -167,7 +176,7 @@ async def test_paired_telemetry_false_is_failure_and_provider_still_shuts_down(m
     monkeypatch.setattr(main.settings, 'database_url', '')
     app = FastAPI()
     app.state.green530_paired = True
-    with pytest.raises(Exception, match='force_flush'):
+    with pytest.RaisesGroup(pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match='force_flush'))):
         async with main.lifespan(app):
             pass
     resource.tracer_provider.force_flush.assert_called_once()
@@ -175,3 +184,162 @@ async def test_paired_telemetry_false_is_failure_and_provider_still_shuts_down(m
     resource._media_upload_queue.join.assert_called_once()
     resource._stop_and_join_consumer_threads.assert_called_once()
     resource.tracer_provider.shutdown.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ('mode', 'code', 'marker'),
+    [('hermes', 70, 'request finalizers'), ('basic', 70, 'request finalizers'),
+     ('sdk-ok', 0, ''), ('sdk-false', 1, 'force_flush did not succeed'),
+     ('sdk-block', 70, 'telemetry provider shutdown'), ('atexit', 70, 'process exit')],
+)
+async def test_actual_cli_exit(mode: str, code: int, marker: str) -> None:
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, '-m', 'tests.unit.test_green530_residual', mode,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(child.communicate(), 18)
+        assert child.returncode == code, (stdout, stderr)
+        assert marker in stderr.decode()
+        if mode in ('hermes', 'basic'):
+            assert b'byte close entered' in stdout and b'teardown entered' not in stdout
+            assert b'atexit entered' not in stdout
+        elif mode.startswith('sdk'):
+            assert b'provider shutdown entered' in stdout
+            assert stdout.count(b'provider shutdown entered') == 1
+            assert (b'atexit entered' in stdout) is (mode != 'sdk-block')
+        else:
+            assert b'atexit entered' in stdout
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+
+
+def _exit_fixture(mode: str) -> None:
+    from contextlib import asynccontextmanager
+
+    from langfuse import Langfuse
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    def exit_hook() -> None:
+        print('atexit entered', flush=True)
+        if mode == 'atexit':
+            time.sleep(2)
+
+    atexit.register(exit_hook)
+    mock_client = None
+
+    @asynccontextmanager
+    async def mock_lifespan(app: FastAPI) -> AsyncIterator[None]:
+        yield
+        print('teardown entered', flush=True)
+        if mock_client is not None:
+            await mock_client.aclose()
+
+    web = FastAPI(lifespan=main.lifespan if mode.startswith('sdk') else mock_lifespan)
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            if mode == 'hermes':
+                yield b'data: {"delta":"fixture"}\n\n'
+            else:
+                yield b'data: [DONE]\n\n'
+
+        async def aclose(self) -> None:
+            print('byte close entered', flush=True)
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.Future()
+
+    async def fixture_app(scope, receive, send):
+        nonlocal mock_client
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=Stream()))
+        http = httpx.AsyncClient(base_url='https://fixture.invalid', transport=transport, trust_env=False)
+        mock_client = http
+        if mode == 'hermes':
+            hermes = HermesClient(base_url='https://fixture.invalid', api_key='synthetic')
+            with patch.object(hermes, '_new_client', return_value=http):
+                await OwnedStreamingResponse(hermes.stream_response(
+                    input_text='fixture', conversation='fixture', instructions='fixture',
+                ))(scope, receive, send)
+        else:
+            agent = Mock(spec=CopilotAgent, client=AsyncOpenAI(api_key='synthetic', http_client=http))
+            agent._model_chain.return_value = ['fixture']
+            agent._openai_tools.return_value = []
+
+            async def chunks() -> AsyncIterator[str]:
+                turn = await CopilotAgent._stream_one_turn(agent, [])
+                for frame in turn['frames']:
+                    yield frame
+
+            await OwnedStreamingResponse(chunks())(scope, receive, send)
+
+    real_server = green530._server
+
+    def server(app, ready, tls, active):
+        instance = real_server(fixture_app, ready, tls, active)
+
+        async def listen(sockets: Any = None) -> None:
+            instance.started = True
+            if app is web:
+                while not ready.is_set():
+                    await asyncio.sleep(0.001)
+                if mode.startswith('sdk'):
+                    base._initialise_langfuse_client()
+                    provider = base._owned_langfuse_provider
+                    assert provider is not None
+                    original_shutdown = provider.shutdown
+
+                    def shutdown() -> None:
+                        print('provider shutdown entered', flush=True)
+                        if mode == 'sdk-block':
+                            time.sleep(4)
+                        original_shutdown()
+
+                    # The provider originally registered original_shutdown.
+                    atexit.unregister(original_shutdown)
+                    atexit.register(shutdown)
+                    provider._atexit_handler = shutdown
+                    provider.shutdown = shutdown
+                    if mode == 'sdk-false':
+                        provider.force_flush = lambda: False
+                    signal.raise_signal(signal.SIGTERM)
+                elif mode == 'atexit':
+                    signal.raise_signal(signal.SIGTERM)
+                else:
+                    async def receive() -> Message:
+                        return await asyncio.Future()
+
+                    async def invoke() -> None:
+                        app_entry: Any = instance.config.app
+                        await app_entry({'type': 'http'}, receive, AsyncMock())
+
+                    # Retained by the real paired ownership table after it enters.
+                    request_tasks.append(asyncio.create_task(invoke()))
+            while not instance.should_exit:
+                await asyncio.sleep(0.001)
+
+        instance.serve = listen
+        return instance
+
+    def langfuse() -> Langfuse:
+        return Langfuse(
+            public_key='synthetic', secret_key='synthetic', base_url='https://fixture.invalid',
+            span_exporter=InMemorySpanExporter(),
+        )
+
+    request_tasks: list[asyncio.Task[None]] = []
+    sys.argv = [sys.argv[0], '--broker-ip', '10.1.2.3']
+    with (patch.multiple(
+        green530, create_web_app=lambda: web, create_broker_app=FastAPI,
+        _bind=lambda *_: Mock(), _server=server, broker_tls_context=Mock(),
+        DRAIN_SECONDS=0.04, FINALIZER_SECONDS=0.04, TEARDOWN_SECONDS=0.6,
+        WORKER_STOP_SECONDS=0.2, EXIT_SECONDS=0.2,
+    ), patch.object(green530.settings, 'aethos_hermes_tool_token', 'synthetic'),
+          patch.object(main.settings, 'database_url', ''),
+          patch.object(base, 'LangfuseGetClient', langfuse)):
+        green530.main()
+
+
+if __name__ == '__main__':
+    _exit_fixture(sys.argv[1])

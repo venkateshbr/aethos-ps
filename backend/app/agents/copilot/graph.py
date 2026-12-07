@@ -20,19 +20,27 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import uuid4
 
 import openai
+from openai import AsyncStream
 
 from app.agents.base import AgentDeps, make_async_llm_client, mask_pii
 from app.agents.suggestion_writer import write_agent_suggestion
 from app.agents.tool_registry import action_type_for_tool, risk_class_for_tool
 from app.core.config import settings
 from app.core.logging import trace_id_var
-from app.core.stream_lifecycle import closing_stream
+from app.core.stream_lifecycle import (
+    closing_stream,
+    own_httpx_response_close,
+    paired_request,
+    read_stream_transport,
+    stream_cleanup,
+)
 from app.services.agent_run_ledger import AgentRunLedger
 from app.services.agent_tool_policy import AgentToolPolicy, AgentToolPolicyDecision
 from app.services.collections_response_format import format_collections_reminder_result
@@ -95,6 +103,33 @@ class CopilotDeps:
     llm_api_key: str | None = None
     llm_base_url: str | None = None
     llm_models: list[str] | None = None
+
+
+async def _transport_chunks(chunks: AsyncIterator[Any]) -> AsyncIterator[Any]:
+    while True:
+        try:
+            chunk = await read_stream_transport(anext(chunks))
+        except StopAsyncIteration:
+            return
+        yield chunk
+
+
+@asynccontextmanager
+async def _owned_completion_chunks(stream: Any) -> AsyncIterator[AsyncIterator[Any]]:
+    chunks = aiter(stream)
+    if paired_request.get() is None or not isinstance(stream, AsyncStream):
+        yield chunks
+        return
+    # The pinned Langfuse integration decorates the same OpenAI AsyncStream.
+    # HTTPX EOF and OpenAI's [DONE]/error finalizer all use response.aclose().
+    own_httpx_response_close(stream.response)
+    try:
+        yield _transport_chunks(chunks)
+    finally:
+        with stream_cleanup():
+            # Also end the SDK generation on consumer-side processing errors.
+            async with closing_stream(chunks):
+                await stream.close()
 
 
 class CopilotAgent:
@@ -824,41 +859,42 @@ class CopilotAgent:
             stream=True,
         )
 
-        async for chunk in stream:
-            if getattr(chunk, "model", None):
-                model_used = chunk.model
-            if not chunk.choices:
-                continue
-            choice = chunk.choices[0]
-            delta = choice.delta
+        async with _owned_completion_chunks(stream) as chunks:
+            async for chunk in chunks:
+                if getattr(chunk, "model", None):
+                    model_used = chunk.model
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                delta = choice.delta
 
-            if delta.content:
-                assistant_text_parts.append(delta.content)
-                frames.append(f"data: {json.dumps({'delta': delta.content})}\n\n")
+                if delta.content:
+                    assistant_text_parts.append(delta.content)
+                    frames.append(f"data: {json.dumps({'delta': delta.content})}\n\n")
 
-            if delta.tool_calls:
-                for tc_delta in delta.tool_calls:
-                    idx = tc_delta.index
-                    bucket = pending_tool_calls.setdefault(
-                        idx, {"id": "", "name": "", "arguments": ""}
-                    )
-                    if tc_delta.id:
-                        bucket["id"] = tc_delta.id
-                    fn = tc_delta.function
-                    if fn:
-                        if fn.name:
-                            bucket["name"] = fn.name
-                        if fn.arguments:
-                            bucket["arguments"] += fn.arguments
-                    # Emit tool_start once we know the name.
-                    if bucket["name"] and idx not in announced_tool_names:
-                        announced_tool_names.add(idx)
-                        frames.append(
-                            f"data: {json.dumps({'tool_start': bucket['name']})}\n\n"
+                if delta.tool_calls:
+                    for tc_delta in delta.tool_calls:
+                        idx = tc_delta.index
+                        bucket = pending_tool_calls.setdefault(
+                            idx, {"id": "", "name": "", "arguments": ""}
                         )
+                        if tc_delta.id:
+                            bucket["id"] = tc_delta.id
+                        fn = tc_delta.function
+                        if fn:
+                            if fn.name:
+                                bucket["name"] = fn.name
+                            if fn.arguments:
+                                bucket["arguments"] += fn.arguments
+                        # Emit tool_start once we know the name.
+                        if bucket["name"] and idx not in announced_tool_names:
+                            announced_tool_names.add(idx)
+                            frames.append(
+                                f"data: {json.dumps({'tool_start': bucket['name']})}\n\n"
+                            )
 
-            if choice.finish_reason:
-                finish_reason = choice.finish_reason
+                if choice.finish_reason:
+                    finish_reason = choice.finish_reason
 
         tool_calls = [
             pending_tool_calls[idx] for idx in sorted(pending_tool_calls.keys())
