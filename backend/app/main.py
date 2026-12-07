@@ -21,7 +21,7 @@ from app.api.v1.endpoints import atlas_tools
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import configure_logging
-from app.core.paired_stop import paired_stop, stop_phase
+from app.core.paired_stop import paired_stop, stop_failed, stop_phase
 from app.core.rate_limit import RateLimitMiddleware, RateLimitRule, build_rate_limiter
 from app.core.tenant import TenantMiddleware
 from app.services.operational_telemetry import telemetry
@@ -88,8 +88,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                     await queue_app.close_async()
                 except asyncio.CancelledError as rollback:
                     # An internally cancelled close is not a settled rollback.
-                    raise RuntimeError("queue rollback cancelled") from rollback
+                    failure = RuntimeError("queue rollback cancelled")
+                    stop_failed(failure)
+                    raise failure from rollback
                 except Exception as rollback:
+                    stop_failed(rollback)
                     if isinstance(exc, asyncio.CancelledError):
                         raise rollback from exc
                     raise exc from ExceptionGroup("queue rollback failed", [rollback])
@@ -124,14 +127,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 if queue_app is not None:
                     await queue_app.close_async()
             except Exception as exc:
+                stop_failed(exc)
                 exc.add_note("green530 phase: queue teardown")
                 failures.append(exc)
             except asyncio.CancelledError as exc:
-                failures.append(RuntimeError("queue teardown cancelled"))
-                failures[-1].__cause__ = exc
+                failure = RuntimeError("queue teardown cancelled")
+                stop_failed(failure)
+                failure.__cause__ = exc
+                failures.append(failure)
+            stop_phase("telemetry teardown")
             try:
                 shutdown_langfuse()
             except Exception as exc:
+                stop_failed(exc)
                 failures.append(exc)
             if failures:
                 raise ExceptionGroup("green530 shared teardown failed", failures)

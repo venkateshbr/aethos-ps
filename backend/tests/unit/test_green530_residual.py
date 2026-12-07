@@ -189,10 +189,11 @@ async def test_paired_telemetry_false_is_failure_and_provider_still_shuts_down(m
 @pytest.mark.parametrize(
     ('mode', 'code', 'marker'),
     [('hermes', 70, 'request finalizers'), ('basic', 70, 'request finalizers'),
-     ('sdk-ok', 0, ''), ('sdk-false', 1, 'force_flush did not succeed'),
+     ('sdk-ok', 0, ''), ('sdk-false', 1, 'failure_phase=telemetry force_flush'),
      ('sdk-block', 70, 'telemetry provider shutdown'),
      ('sdk-queue-fail-block', 70, 'failure_phase=queue teardown'),
      ('sdk-flush-fail-block', 70, 'failure_phase=telemetry force_flush'),
+     ('sdk-both-fail-block', 70, 'failure_phase=queue teardown'),
      ('atexit', 70, 'process exit')],
 )
 async def test_actual_cli_exit(mode: str, code: int, marker: str) -> None:
@@ -213,10 +214,12 @@ async def test_actual_cli_exit(mode: str, code: int, marker: str) -> None:
             assert (b'atexit entered' in stdout) is (code != 70)
             if mode.endswith('fail-block'):
                 assert b'phase=telemetry provider shutdown; trigger=SIGTERM' in stderr
-                expected_type = b'LookupError' if 'queue' in mode else b'RuntimeError'
+                expected_type = b'RuntimeError' if 'flush' in mode else b'LookupError'
                 assert b'primary_type=' + expected_type + b';' in stderr
                 assert b'fixture-private-detail' not in stderr
                 assert stdout.count(b'queue close entered') == 1
+                if mode == 'sdk-both-fail-block':
+                    assert b'secondary=telemetry force_flush/-/RuntimeError' in stderr
         else:
             assert b'atexit entered' in stdout
     finally:
@@ -310,7 +313,7 @@ def _exit_fixture(mode: str) -> None:
                     atexit.register(shutdown)
                     provider._atexit_handler = shutdown
                     provider.shutdown = shutdown
-                    if mode in ('sdk-false', 'sdk-flush-fail-block'):
+                    if mode in ('sdk-false', 'sdk-flush-fail-block', 'sdk-both-fail-block'):
                         provider.force_flush = lambda: False
                     signal.raise_signal(signal.SIGTERM)
                 elif mode == 'atexit':
@@ -337,12 +340,12 @@ def _exit_fixture(mode: str) -> None:
             span_exporter=InMemorySpanExporter(),
         )
 
-    request_tasks: list[asyncio.Task[None]] = []
     async def close_queue() -> None:
         print('queue close entered', flush=True)
-        if mode == 'sdk-queue-fail-block':
+        if mode in ('sdk-queue-fail-block', 'sdk-both-fail-block'):
             raise LookupError('fixture-private-detail')
 
+    request_tasks: list[asyncio.Task[None]] = []
     queue = SimpleNamespace(open_async=AsyncMock(), close_async=close_queue)
     sys.argv = [sys.argv[0], '--broker-ip', '10.1.2.3']
     with (patch.multiple(

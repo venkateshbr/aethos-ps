@@ -23,7 +23,7 @@ from opentelemetry.sdk.trace import TracerProvider
 
 from app.core.config import settings
 from app.core.logging import tenant_id_var, trace_id_var
-from app.core.paired_stop import paired_stop, stop_phase
+from app.core.paired_stop import paired_stop, stop_failed, stop_phase
 from app.domain.pii import (  # noqa: F401  (mask_pii re-exported for agent modules)
     _detect_pii_types,
     mask_pii,
@@ -203,6 +203,7 @@ def shutdown_langfuse() -> None:
         try:
             action()
         except Exception as exc:
+            stop_failed(exc)
             exc.add_note(f"green530 phase: {phase}")
             failures.append(exc)
 
