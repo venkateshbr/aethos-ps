@@ -190,7 +190,10 @@ async def test_paired_telemetry_false_is_failure_and_provider_still_shuts_down(m
     ('mode', 'code', 'marker'),
     [('hermes', 70, 'request finalizers'), ('basic', 70, 'request finalizers'),
      ('sdk-ok', 0, ''), ('sdk-false', 1, 'force_flush did not succeed'),
-     ('sdk-block', 70, 'telemetry provider shutdown'), ('atexit', 70, 'process exit')],
+     ('sdk-block', 70, 'telemetry provider shutdown'),
+     ('sdk-queue-fail-block', 70, 'failure_phase=queue teardown'),
+     ('sdk-flush-fail-block', 70, 'failure_phase=telemetry force_flush'),
+     ('atexit', 70, 'process exit')],
 )
 async def test_actual_cli_exit(mode: str, code: int, marker: str) -> None:
     child = await asyncio.create_subprocess_exec(
@@ -207,7 +210,13 @@ async def test_actual_cli_exit(mode: str, code: int, marker: str) -> None:
         elif mode.startswith('sdk'):
             assert b'provider shutdown entered' in stdout
             assert stdout.count(b'provider shutdown entered') == 1
-            assert (b'atexit entered' in stdout) is (mode != 'sdk-block')
+            assert (b'atexit entered' in stdout) is (code != 70)
+            if mode.endswith('fail-block'):
+                assert b'phase=telemetry provider shutdown; trigger=SIGTERM' in stderr
+                expected_type = b'LookupError' if 'queue' in mode else b'RuntimeError'
+                assert b'primary_type=' + expected_type + b';' in stderr
+                assert b'fixture-private-detail' not in stderr
+                assert stdout.count(b'queue close entered') == 1
         else:
             assert b'atexit entered' in stdout
     finally:
@@ -292,7 +301,7 @@ def _exit_fixture(mode: str) -> None:
 
                     def shutdown() -> None:
                         print('provider shutdown entered', flush=True)
-                        if mode == 'sdk-block':
+                        if mode.endswith('block'):
                             time.sleep(4)
                         original_shutdown()
 
@@ -301,7 +310,7 @@ def _exit_fixture(mode: str) -> None:
                     atexit.register(shutdown)
                     provider._atexit_handler = shutdown
                     provider.shutdown = shutdown
-                    if mode == 'sdk-false':
+                    if mode in ('sdk-false', 'sdk-flush-fail-block'):
                         provider.force_flush = lambda: False
                     signal.raise_signal(signal.SIGTERM)
                 elif mode == 'atexit':
@@ -329,6 +338,12 @@ def _exit_fixture(mode: str) -> None:
         )
 
     request_tasks: list[asyncio.Task[None]] = []
+    async def close_queue() -> None:
+        print('queue close entered', flush=True)
+        if mode == 'sdk-queue-fail-block':
+            raise LookupError('fixture-private-detail')
+
+    queue = SimpleNamespace(open_async=AsyncMock(), close_async=close_queue)
     sys.argv = [sys.argv[0], '--broker-ip', '10.1.2.3']
     with (patch.multiple(
         green530, create_web_app=lambda: web, create_broker_app=FastAPI,
@@ -336,7 +351,8 @@ def _exit_fixture(mode: str) -> None:
         DRAIN_SECONDS=0.04, FINALIZER_SECONDS=0.04, TEARDOWN_SECONDS=0.6,
         WORKER_STOP_SECONDS=0.2, EXIT_SECONDS=0.2,
     ), patch.object(green530.settings, 'aethos_hermes_tool_token', 'synthetic'),
-          patch.object(main.settings, 'database_url', ''),
+          patch.object(main.settings, 'database_url', 'postgresql://fixture.invalid' if mode.startswith('sdk') else ''),
+          patch.object(procrastinate_app, 'app', queue),
           patch.object(base, 'LangfuseGetClient', langfuse)):
         green530.main()
 
