@@ -80,6 +80,14 @@ jobs:
       - name: Install uv
         run: pip install uv
 
+      - name: Extract nginx for disposable local green proxy fixtures
+        run: |
+          cd "$RUNNER_TEMP"
+          apt-get download nginx
+          dpkg-deb --extract nginx_*.deb nginx-fixture
+          "$RUNNER_TEMP/nginx-fixture/usr/sbin/nginx" -v
+          printf 'GREEN530_TEST_NGINX=%s/nginx-fixture/usr/sbin/nginx\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Run pytest (unit + property only — no DB required)
         working-directory: backend
         run: |

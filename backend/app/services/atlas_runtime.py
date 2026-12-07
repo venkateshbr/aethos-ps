@@ -14,6 +14,7 @@ import httpx
 from app.agents.copilot.graph import CopilotAgent, CopilotDeps
 from app.core.config import settings
 from app.core.db import get_service_role_client
+from app.core.stream_lifecycle import closing_stream
 from app.models.ai_settings import AiSettingsResponse
 from app.services.ai_settings_service import AiSettingsService, default_ai_settings_response
 from app.services.atlas_context import (
@@ -107,11 +108,12 @@ class AethosBasicRuntimeAdapter:
         thread_id: str,
     ) -> AsyncIterator[str]:
         agent = CopilotAgent(deps=self.deps)
-        async for frame in agent.run_stream(
+        async with closing_stream(agent.run_stream(
             user_message=user_message,
             thread_id=thread_id,
-        ):
-            yield frame
+        )) as frames:
+            async for frame in frames:
+                yield frame
 
 
 @dataclass
@@ -147,23 +149,25 @@ class HermesAgentRuntimeAdapter:
                 runtime=self.name,
             )
             if self.fallback_runtime is not None:
-                async for frame in self.fallback_runtime.stream_message(
+                async with closing_stream(self.fallback_runtime.stream_message(
                     user_message=user_message,
                     thread_id=thread_id,
-                ):
-                    yield frame
+                )) as frames:
+                    async for frame in frames:
+                        yield frame
                 return
             yield f"data: {json.dumps({'error': 'Nous is temporarily unavailable. Please try again shortly.'})}\n\n"
             return
         try:
             emitted_any = False
-            async for text in self._safe_hermes_deltas(
+            async with closing_stream(self._safe_hermes_deltas(
                 user_message=user_message,
                 conversation=conversation,
                 instructions=instructions,
-            ):
-                emitted_any = True
-                yield f"data: {json.dumps({'delta': text})}\n\n"
+            )) as frames:
+                async for text in frames:
+                    emitted_any = True
+                    yield f"data: {json.dumps({'delta': text})}\n\n"
             if not emitted_any:
                 # Nothing safe to say — treat as unsafe/empty and fall back.
                 raise HermesUnsafeOutputError("empty")
@@ -178,11 +182,12 @@ class HermesAgentRuntimeAdapter:
                 runtime=self.name,
             )
             if self.fallback_runtime is not None:
-                async for frame in self.fallback_runtime.stream_message(
+                async with closing_stream(self.fallback_runtime.stream_message(
                     user_message=user_message,
                     thread_id=thread_id,
-                ):
-                    yield frame
+                )) as frames:
+                    async for frame in frames:
+                        yield frame
                 return
             yield f"data: {json.dumps({'error': 'Nous is temporarily unavailable. Please try again shortly.'})}\n\n"
         except HermesUnsafeOutputError as exc:
@@ -201,11 +206,12 @@ class HermesAgentRuntimeAdapter:
                 },
             )
             if self.fallback_runtime is not None:
-                async for frame in self.fallback_runtime.stream_message(
+                async with closing_stream(self.fallback_runtime.stream_message(
                     user_message=user_message,
                     thread_id=thread_id,
-                ):
-                    yield frame
+                )) as frames:
+                    async for frame in frames:
+                        yield frame
                 return
             yield f"data: {json.dumps({'error': 'Nous could not produce a safe answer. Please try again.'})}\n\n"
         except Exception as exc:
@@ -219,11 +225,12 @@ class HermesAgentRuntimeAdapter:
                     runtime=self.name,
                 )
                 if self.fallback_runtime is not None:
-                    async for frame in self.fallback_runtime.stream_message(
+                    async with closing_stream(self.fallback_runtime.stream_message(
                         user_message=user_message,
                         thread_id=thread_id,
-                    ):
-                        yield frame
+                    )) as frames:
+                        async for frame in frames:
+                            yield frame
                     return
                 yield f"data: {json.dumps({'error': 'Nous is temporarily unavailable. Please try again shortly.'})}\n\n"
                 return
@@ -233,11 +240,12 @@ class HermesAgentRuntimeAdapter:
                 extra={"tenant_id": self.tenant_id, "thread_id": thread_id},
             )
             if self.fallback_runtime is not None:
-                async for frame in self.fallback_runtime.stream_message(
+                async with closing_stream(self.fallback_runtime.stream_message(
                     user_message=user_message,
                     thread_id=thread_id,
-                ):
-                    yield frame
+                )) as frames:
+                    async for frame in frames:
+                        yield frame
                 return
             yield f"data: {json.dumps({'error': 'Hermes Agent runtime is unavailable'})}\n\n"
 
@@ -257,25 +265,26 @@ class HermesAgentRuntimeAdapter:
         """
         buffer = ""
         gated = False
-        async for delta in self.client.stream_response(
+        async with closing_stream(self.client.stream_response(
             input_text=user_message,
             conversation=conversation,
             instructions=instructions,
-        ):
-            if not delta:
-                continue
-            if gated:
-                if _has_internal_control_text(delta):
-                    return
-                yield delta
-                continue
-            buffer += delta
-            if len(buffer) < _CLASSIFY_PREFIX_CHARS:
-                continue
-            _raise_if_unsafe_prefix(buffer)
-            gated = True
-            yield buffer
-            buffer = ""
+        )) as frames:
+            async for delta in frames:
+                if not delta:
+                    continue
+                if gated:
+                    if _has_internal_control_text(delta):
+                        return
+                    yield delta
+                    continue
+                buffer += delta
+                if len(buffer) < _CLASSIFY_PREFIX_CHARS:
+                    continue
+                _raise_if_unsafe_prefix(buffer)
+                gated = True
+                yield buffer
+                buffer = ""
 
         if not gated:
             # Short turn that never reached the classification threshold.

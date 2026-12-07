@@ -14,7 +14,6 @@ from app.api.v1.endpoints import (
     agents,
     ai_settings,
     approval_policy,
-    atlas_tools,
     auth,
     bill_payments,
     billing,
@@ -93,6 +92,5 @@ api_router.include_router(tenants.router, prefix="/tenants", tags=["tenants"])
 api_router.include_router(tenant_users.router, prefix="/tenant-users", tags=["tenant-users"])
 api_router.include_router(security.router, prefix="/security", tags=["security"])
 api_router.include_router(agents.router, prefix="/agents", tags=["agents"])
-api_router.include_router(atlas_tools.router, prefix="/atlas-tools", tags=["atlas-tools"])
 api_router.include_router(service_catalogue.router, prefix="/services", tags=["services"])
 api_router.include_router(tax_rates.router, prefix="/tax-rates", tags=["tax-rates"])
