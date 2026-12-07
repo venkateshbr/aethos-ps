@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -26,6 +27,7 @@ from app.core.stream_lifecycle import (
     paired_request,
 )
 from app.core.tenant import TenantMiddleware
+from app.services.hermes_client import HermesClient
 from app.workers import procrastinate_app
 from tests.unit.test_green530_mcp_callback import cert_pair
 from tests.unit.test_green530_transport import EXECUTE, client_tls, wait_http
@@ -106,6 +108,7 @@ async def test_pair_joins_active_requests_before_one_teardown(
     finalizing = {name: asyncio.Event() for name in entered}
     events: list[str] = []
     gates: list[asyncio.Event] = []
+    gate_at_worker_exit: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
 
     class FailedStop(Exception):
         pass
@@ -163,6 +166,10 @@ async def test_pair_joins_active_requests_before_one_teardown(
         if trigger == ("broker" if tls else "web"):
             async def fail_loop() -> None:
                 await fail.wait()
+                # This callback is queued before the supervisor's wait wakes.
+                asyncio.get_running_loop().call_soon(
+                    lambda: gate_at_worker_exit.set_result(ready.is_set())
+                )
                 raise RuntimeError("synthetic listener failure")
 
             instance.main_loop = fail_loop
@@ -191,6 +198,7 @@ async def test_pair_joins_active_requests_before_one_teardown(
                     handlers[signal.SIGTERM]()
                 else:
                     fail.set()
+                    assert not await gate_at_worker_exit
                 await asyncio.gather(*(event.wait() for event in finalizing.values()))
                 assert all(not gate.is_set() for gate in gates)
                 assert all(sock.fileno() == -1 for sock in sockets)
@@ -261,6 +269,58 @@ async def test_sse_closes_nested_iterator_suspended_at_send() -> None:
             release.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
+    finally:
+        paired_request.reset(token)
+
+
+async def test_sse_cancel_during_actual_hermes_response_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    entering_exit = asyncio.Event()
+    release_exit = asyncio.Event()
+    exited = asyncio.Event()
+
+    async def lines() -> AsyncIterator[str]:
+        yield 'data: {"type":"response.output_text.delta","delta":"Synthetic text"}'
+
+    @asynccontextmanager
+    async def stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        try:
+            yield SimpleNamespace(raise_for_status=lambda: None, aiter_lines=lines)
+        finally:
+            entering_exit.set()
+            await release_exit.wait()
+            exited.set()
+
+    @asynccontextmanager
+    async def client() -> AsyncIterator[Any]:
+        yield SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(HermesClient, "_new_client", lambda self: client())
+    hermes = HermesClient(base_url="http://fixture.invalid", api_key="synthetic")
+
+    async def send(message: Message) -> None:
+        pass
+
+    async def receive() -> Message:
+        return await asyncio.Future()
+
+    token = paired_request.set(PairedRequest())
+    try:
+        response = OwnedStreamingResponse(hermes.stream_response(
+            input_text="fixture", conversation="fixture", instructions="fixture",
+        ))
+        task = asyncio.create_task(response({"type": "http"}, receive, send))
+        try:
+            async with asyncio.timeout(2):
+                await entering_exit.wait()
+                task.cancel()
+                # Give cancellation a deterministic turn before releasing cleanup.
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+        finally:
+            release_exit.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert exited.is_set()
     finally:
         paired_request.reset(token)
 
