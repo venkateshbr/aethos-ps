@@ -189,6 +189,7 @@ async def test_paired_telemetry_false_is_failure_and_provider_still_shuts_down(m
 @pytest.mark.parametrize(
     ('mode', 'code', 'marker'),
     [('hermes', 70, 'request finalizers'), ('basic', 70, 'request finalizers'),
+     ('basic-acquisition', 70, 'request finalizers'),
      ('sdk-ok', 0, ''), ('sdk-false', 1, 'force_flush did not succeed'),
      ('sdk-block', 70, 'telemetry provider shutdown'), ('atexit', 70, 'process exit')],
 )
@@ -201,7 +202,7 @@ async def test_actual_cli_exit(mode: str, code: int, marker: str) -> None:
         stdout, stderr = await asyncio.wait_for(child.communicate(), 18)
         assert child.returncode == code, (stdout, stderr)
         assert marker in stderr.decode()
-        if mode in ('hermes', 'basic'):
+        if mode in ('hermes', 'basic', 'basic-acquisition'):
             assert b'byte close entered' in stdout and b'teardown entered' not in stdout
             assert b'atexit entered' not in stdout
         elif mode.startswith('sdk'):
@@ -247,13 +248,21 @@ def _exit_fixture(mode: str) -> None:
                 yield b'data: [DONE]\n\n'
 
         async def aclose(self) -> None:
-            print('byte close entered', flush=True)
-            signal.raise_signal(signal.SIGTERM)
+            stop_on_close()
             await asyncio.Future()
+
+    def stop_on_close() -> None:
+        print('byte close entered', flush=True)
+        signal.raise_signal(signal.SIGTERM)
 
     async def fixture_app(scope, receive, send):
         nonlocal mock_client
-        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=Stream()))
+        if mode == 'basic-acquisition':
+            from tests.unit.test_basic_acquisition_ownership import AcquisitionWire, acquisition_transport
+
+            transport = acquisition_transport(AcquisitionWire(on_close=stop_on_close))
+        else:
+            transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=Stream()))
         http = httpx.AsyncClient(base_url='https://fixture.invalid', transport=transport, trust_env=False)
         mock_client = http
         if mode == 'hermes':
@@ -263,7 +272,9 @@ def _exit_fixture(mode: str) -> None:
                     input_text='fixture', conversation='fixture', instructions='fixture',
                 ))(scope, receive, send)
         else:
-            agent = Mock(spec=CopilotAgent, client=AsyncOpenAI(api_key='synthetic', http_client=http))
+            agent = Mock(spec=CopilotAgent, client=AsyncOpenAI(
+                api_key='synthetic', base_url='http://fixture.invalid/v1', http_client=http, max_retries=0,
+            ))
             agent._model_chain.return_value = ['fixture']
             agent._openai_tools.return_value = []
 
