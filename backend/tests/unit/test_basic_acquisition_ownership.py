@@ -18,7 +18,6 @@ from app.agents.copilot.graph import CopilotAgent
 from app.core.stream_lifecycle import OwnedStreamingResponse, PairedRequest, paired_request
 
 
-
 class AcquisitionWire(AsyncNetworkStream):
     def __init__(self, *, pending: bool = False, on_close: Callable[[], None] | None = None) -> None:
         self.pending = pending
@@ -56,7 +55,10 @@ class _InertBackend(AsyncNetworkBackend):
     def __init__(self, wire: AcquisitionWire) -> None:
         self.wire = wire
 
-    async def connect_tcp(self, host: str, port: int, **kwargs: object) -> AsyncNetworkStream:
+    async def connect_tcp(
+        self, host: str, port: int, timeout: float | None = None,
+        local_address: str | None = None, socket_options: object = None,
+    ) -> AsyncNetworkStream:
         assert (host, port) == ('fixture.invalid', 80)
         return self.wire
 

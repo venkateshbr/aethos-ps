@@ -221,6 +221,7 @@ def _exit_fixture(mode: str) -> None:
     from contextlib import asynccontextmanager
 
     from langfuse import Langfuse
+    from langfuse import openai as langfuse_openai
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     def exit_hook() -> None:
@@ -258,7 +259,10 @@ def _exit_fixture(mode: str) -> None:
     async def fixture_app(scope, receive, send):
         nonlocal mock_client
         if mode == 'basic-acquisition':
-            from tests.unit.test_basic_acquisition_ownership import AcquisitionWire, acquisition_transport
+            from tests.unit.test_basic_acquisition_ownership import (
+                AcquisitionWire,
+                acquisition_transport,
+            )
 
             transport = acquisition_transport(AcquisitionWire(on_close=stop_on_close))
         else:
@@ -272,9 +276,13 @@ def _exit_fixture(mode: str) -> None:
                     input_text='fixture', conversation='fixture', instructions='fixture',
                 ))(scope, receive, send)
         else:
-            agent = Mock(spec=CopilotAgent, client=AsyncOpenAI(
-                api_key='synthetic', base_url='http://fixture.invalid/v1', http_client=http, max_retries=0,
-            ))
+            if mode == 'basic-acquisition':
+                sdk = AsyncOpenAI(
+                    api_key='synthetic', base_url='http://fixture.invalid/v1', http_client=http, max_retries=0,
+                )
+            else:
+                sdk = AsyncOpenAI(api_key='synthetic', http_client=http)
+            agent = Mock(spec=CopilotAgent, client=sdk)
             agent._model_chain.return_value = ['fixture']
             agent._openai_tools.return_value = []
 
@@ -348,7 +356,8 @@ def _exit_fixture(mode: str) -> None:
         WORKER_STOP_SECONDS=0.2, EXIT_SECONDS=0.2,
     ), patch.object(green530.settings, 'aethos_hermes_tool_token', 'synthetic'),
           patch.object(main.settings, 'database_url', ''),
-          patch.object(base, 'LangfuseGetClient', langfuse)):
+          patch.object(base, 'LangfuseGetClient', langfuse),
+          patch.object(langfuse_openai, 'get_client', Mock())):
         green530.main()
 
 
