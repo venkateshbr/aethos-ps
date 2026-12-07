@@ -177,6 +177,16 @@ def flush_langfuse() -> None:
         logger.warning("langfuse_flush_failed", exc_info=True)
 
 
+def shutdown_langfuse() -> None:
+    """Paired launcher only: flush and join the active SDK, without hiding errors.
+
+    In pinned Langfuse, shutdown also unregisters its matching atexit callback.
+    Never initialize telemetry just to shut it down.
+    """
+    if _langfuse_client is not None:
+        _langfuse_client.shutdown()
+
+
 def _initialise_langfuse_client() -> None:
     """Remember the real SDK client before the first instrumented call.
 

@@ -100,19 +100,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
-        if queue_app is not None:
+        if getattr(app.state, "green530_paired", False) is True:
+            from app.agents.base import shutdown_langfuse
+
             try:
-                await queue_app.close_async()
+                if queue_app is not None:
+                    await queue_app.close_async()
+            finally:
+                shutdown_langfuse()
+        else:
+            if queue_app is not None:
+                try:
+                    await queue_app.close_async()
+                except Exception:
+                    pass
+            try:
+                from app.agents.base import flush_langfuse
+
+                flush_langfuse()
             except Exception:
-                if getattr(app.state, "green530_paired", False) is True:
-                    raise
-
-        try:
-            from app.agents.base import flush_langfuse
-
-            flush_langfuse()
-        except Exception:
-            pass
+                pass
 
 
 BROKER_PREFIX = "/api/v1/atlas-tools"

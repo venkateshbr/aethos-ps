@@ -84,7 +84,7 @@ async def test_interrupt_lifespan_entry(pair: Any, monkeypatch: pytest.MonkeyPat
             assert all(not s.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) for s in sockets)
             if trigger == "signal":
                 handlers[signal.SIGTERM]()
-                await asyncio.wait_for(asyncio.shield(task), 0.5)
+                assert await asyncio.wait_for(asyncio.shield(task), 0.5) is green530.StopOutcome.STOPPED_BEFORE_READY
             else:
                 with pytest.raises(TimeoutError, match="startup"):
                     await asyncio.wait_for(asyncio.shield(task), 0.5)
@@ -323,6 +323,120 @@ async def test_sse_cancel_during_actual_hermes_response_exit(monkeypatch: pytest
         assert exited.is_set()
     finally:
         paired_request.reset(token)
+
+
+@pytest.mark.parametrize("trigger", ["disconnect", "paired_stop"])
+async def test_sse_awaited_hermes_cleanup_survives_shutdown_trigger(
+    monkeypatch: pytest.MonkeyPatch, trigger: str,
+) -> None:
+    entering_exit, release_exit, exited, disconnected = (asyncio.Event() for _ in range(4))
+
+    async def lines() -> AsyncIterator[str]:
+        yield 'data: {"type":"response.output_text.delta","delta":"Synthetic text"}'
+
+    @asynccontextmanager
+    async def stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        try:
+            yield SimpleNamespace(raise_for_status=lambda: None, aiter_lines=lines)
+        finally:
+            entering_exit.set()
+            await release_exit.wait()
+            exited.set()
+
+    @asynccontextmanager
+    async def client() -> AsyncIterator[Any]:
+        yield SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(HermesClient, "_new_client", lambda self: client())
+    hermes = HermesClient(base_url="http://fixture.invalid", api_key="synthetic")
+
+    async def receive() -> Message:
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        pass
+
+    request = PairedRequest()
+    token = paired_request.set(request)
+    try:
+        response = OwnedStreamingResponse(hermes.stream_response(
+            input_text="fixture", conversation="fixture", instructions="fixture",
+        ))
+        task = asyncio.create_task(response({"type": "http"}, receive, send))
+        try:
+            async with asyncio.timeout(2):
+                await entering_exit.wait()
+                if trigger == "disconnect":
+                    disconnected.set()
+                else:
+                    request.cancel()
+                await asyncio.sleep(0)
+                assert not task.done() and not exited.is_set()
+        finally:
+            release_exit.set()
+            await asyncio.wait_for(task, 2)
+        assert exited.is_set()
+    finally:
+        paired_request.reset(token)
+
+
+async def test_paired_drain_fails_without_teardown_when_hermes_exit_remains_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entered, release, finished = (asyncio.Event() for _ in range(3))
+
+    async def lines() -> AsyncIterator[str]:
+        yield 'data: {"type":"response.output_text.delta","delta":"Synthetic text"}'
+
+    @asynccontextmanager
+    async def stream(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        try:
+            yield SimpleNamespace(raise_for_status=lambda: None, aiter_lines=lines)
+        finally:
+            entered.set()
+            await release.wait()
+            finished.set()
+
+    @asynccontextmanager
+    async def client() -> AsyncIterator[Any]:
+        yield SimpleNamespace(stream=stream)
+
+    monkeypatch.setattr(HermesClient, "_new_client", lambda self: client())
+    monkeypatch.setattr(green530, "DRAIN_SECONDS", 0.01)
+    monkeypatch.setattr(green530, "FINALIZER_SECONDS", 0.01)
+
+    class FailedStop(Exception):
+        pass
+
+    def fail(phase: str) -> None:
+        raise FailedStop(phase)
+
+    monkeypatch.setattr(green530, "_failed_stop", fail)
+
+    async def receive() -> Message:
+        return await asyncio.Future()
+
+    async def send(message: Message) -> None:
+        pass
+
+    request = PairedRequest()
+    token = paired_request.set(request)
+    hermes = HermesClient(base_url="http://fixture.invalid", api_key="synthetic")
+    task = asyncio.create_task(OwnedStreamingResponse(hermes.stream_response(
+        input_text="fixture", conversation="fixture", instructions="fixture",
+    ))({"type": "http"}, receive, send))
+    try:
+        async with asyncio.timeout(2):
+            await entered.wait()
+            with pytest.raises(FailedStop, match="request finalizers"):
+                await green530._drain({task: request})
+            assert not task.done() and not finished.is_set()
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 2)
+        paired_request.reset(token)
+    assert finished.is_set()
 
 
 async def test_watchdog_exits_nonzero_without_unwinding() -> None:

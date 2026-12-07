@@ -21,6 +21,8 @@ from typing import Any
 
 import httpx
 
+from app.core.stream_lifecycle import closing_context
+
 # Transient failures worth a bounded retry on the non-streaming path. 4xx
 # (except 429, handled separately) is a caller/config error and is not retried.
 _RETRYABLE_STATUS = {429, 502, 503, 504}
@@ -131,8 +133,8 @@ class HermesClient:
             model=model,
             stream=True,
         )
-        async with self._new_client() as client:
-            async with client.stream("POST", "/v1/responses", json=payload) as response:
+        async with closing_context(self._new_client()) as client:
+            async with closing_context(client.stream("POST", "/v1/responses", json=payload)) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     for text in _assistant_text_from_sse_line(line):
