@@ -21,7 +21,12 @@ from typing import Any
 
 import httpx
 
-from app.core.stream_lifecycle import closing_context
+from app.core.stream_lifecycle import (
+    closing_context,
+    paired_request,
+    read_stream_transport,
+    stream_cleanup,
+)
 
 # Transient failures worth a bounded retry on the non-streaming path. 4xx
 # (except 429, handled separately) is a caller/config error and is not retried.
@@ -38,6 +43,29 @@ _RETRYABLE_EXC = (
 def _hermes_timeout(read_seconds: float) -> httpx.Timeout:
     """Split timeouts: fail fast on connect, allow long agentic reads."""
     return httpx.Timeout(read_seconds, connect=5.0, write=10.0, pool=5.0)
+
+
+class _OwnedResponseStream(httpx.AsyncByteStream):
+    """Shield the actual byte-stream close, including HTTPX's implicit EOF close."""
+
+    def __init__(self, stream: httpx.AsyncByteStream) -> None:
+        self._stream = stream
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return aiter(self._stream)
+
+    async def aclose(self) -> None:
+        with stream_cleanup():
+            await self._stream.aclose()
+
+
+async def _owned_lines(lines: AsyncIterator[str]) -> AsyncIterator[str]:
+    while True:
+        try:
+            line = await read_stream_transport(anext(lines))
+        except StopAsyncIteration:
+            return
+        yield line
 
 
 class HermesClient:
@@ -136,7 +164,14 @@ class HermesClient:
         async with closing_context(self._new_client()) as client:
             async with closing_context(client.stream("POST", "/v1/responses", json=payload)) as response:
                 response.raise_for_status()
-                async for line in response.aiter_lines():
+                lines = response.aiter_lines()
+                if paired_request.get() is not None:
+                    # HTTPX's line iterator can await this close before its
+                    # stream context exits. Keep that implicit close owned too.
+                    if isinstance(response, httpx.Response) and isinstance(response.stream, httpx.AsyncByteStream):
+                        response.stream = _OwnedResponseStream(response.stream)
+                    lines = _owned_lines(lines)
+                async for line in lines:
                     for text in _assistant_text_from_sse_line(line):
                         yield text
 

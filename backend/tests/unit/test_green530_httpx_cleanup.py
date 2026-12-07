@@ -51,7 +51,15 @@ async def response_under_test(
     monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> AsyncIterator[tuple[InertSSE, PairedRequest, asyncio.Event, asyncio.Task[None]]]:
     upstream = InertSSE(mode)
-    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=upstream))
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if mode == "headers":
+            # Model entry succeeding after a shielded transport operation.
+            with CancelScope(shield=True):
+                await upstream.settle()
+        return httpx.Response(200, stream=upstream)
+
+    transport = httpx.MockTransport(respond)
     # Replace only the network transport; keep AsyncClient.stream and the
     # real Response.aiter_lines -> aiter_raw -> aclose implementation.
     hermes = HermesClient(base_url="http://fixture.invalid", api_key="")
@@ -84,7 +92,7 @@ async def response_under_test(
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
 
 
-@pytest.mark.parametrize("mode", ["eof", "read_error", "outer_exit", "blocked_read"])
+@pytest.mark.parametrize("mode", ["eof", "read_error", "outer_exit", "blocked_read", "headers"])
 @pytest.mark.parametrize("trigger", ["disconnect", "paired_stop"])
 async def test_real_httpx_cleanup_stays_owned_until_settlement(
     response_under_test: tuple[InertSSE, PairedRequest, asyncio.Event, asyncio.Task[None]],
@@ -106,6 +114,22 @@ async def test_real_httpx_cleanup_stays_owned_until_settlement(
         assert not done and not upstream.settled.is_set()
         upstream.release.set()
         await task
+    assert upstream.settled.is_set() and upstream.close_calls == 1
+
+
+@pytest.mark.parametrize("mode", ["eof", "read_error", "outer_exit"])
+async def test_real_httpx_keeps_original_outcome_without_stop(
+    response_under_test: tuple[InertSSE, PairedRequest, asyncio.Event, asyncio.Task[None]],
+) -> None:
+    upstream, _, _, task = response_under_test
+    async with asyncio.timeout(2):
+        await upstream.started.wait()
+        upstream.release.set()
+        if upstream.mode == "eof":
+            await task
+        else:
+            with pytest.raises(httpx.ReadError, match="inert body failure"):
+                await task
     assert upstream.settled.is_set() and upstream.close_calls == 1
 
 

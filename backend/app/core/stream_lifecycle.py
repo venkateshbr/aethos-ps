@@ -1,7 +1,7 @@
 """Keep suspended SSE producers owned by the ASGI request until closed."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -16,6 +16,7 @@ class PairedRequest:
         self.endpoint_task: asyncio.Task[None] | None = None
         self.streaming = False
         self.cleaning = 0
+        self.transport_io: CancelScope | None = None
         self.stop_stream = asyncio.Event()
         self.offloads: set[asyncio.Future[None]] = set()
 
@@ -104,24 +105,62 @@ async def owned_to_thread[**P, T](fn: Callable[P, T], *args: P.args, **kwargs: P
 @contextmanager
 def stream_cleanup() -> Iterator[None]:
     """Protect awaited SSE cleanup from a stop that arrives during that cleanup."""
-    if paired_request.get() is None:
-        yield
-    else:
-        request = paired_request.get()
-        assert request is not None
+    request = paired_request.get()
+    if request is not None:
         request.cleaning += 1
         with CancelScope(shield=True):
             try:
                 yield
             finally:
                 request.cleaning -= 1
+    else:
+        yield
+
+
+@contextmanager
+def _stream_transport_io() -> Iterator[CancelScope | None]:
+    """Let the producer's owner stop I/O without bypassing transport shields."""
+    request = paired_request.get()
+    if request is None:
+        yield None
+        return
+    with CancelScope() as scope:
+        request.transport_io = scope
+        try:
+            yield scope
+        finally:
+            request.transport_io = None
+
+
+async def read_stream_transport[T](read: Awaitable[T]) -> T:
+    with _stream_transport_io() as scope:
+        try:
+            result = await read
+        except Exception:
+            if scope is None or not scope.cancel_called:
+                raise
+        else:
+            if scope is None or not scope.cancel_called:
+                return result
+    # Propagate once outside the level-cancelled scope; downstream finalizers
+    # and unrelated producers retain their existing cancellation semantics.
+    raise asyncio.CancelledError
 
 
 @asynccontextmanager
 async def closing_context[T](cm: AbstractAsyncContextManager[T]) -> AsyncIterator[T]:
-    """Keep the original task/context for transport entry and shield only exit."""
-    value = await cm.__aenter__()
+    """Keep transport entry interruptible and shield actual exit in the owner."""
+    entered = False
+    with _stream_transport_io() as scope:
+        value = await cm.__aenter__()
+        entered = True
+    if not entered:
+        raise asyncio.CancelledError
     try:
+        if scope is not None and scope.cancel_called:
+            # Entry can succeed after a shielded await even when stop was
+            # requested. Still release the context before propagating stop.
+            raise asyncio.CancelledError
         yield value
     except BaseException as exc:
         with stream_cleanup():
@@ -146,8 +185,7 @@ async def closing_stream[T](stream: AsyncIterator[T]) -> AsyncIterator[AsyncIter
 class OwnedStreamingResponse(StreamingResponse):
     """For paired green, cancel once and join; no detached generator cleanup.
 
-    Starlette's disconnect cancel scope can interrupt awaited finalizers with
-    repeated cancellation. The paired launcher imposes the outer hard bound.
+    The paired launcher imposes the outer hard bound.
     """
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -167,8 +205,13 @@ class OwnedStreamingResponse(StreamingResponse):
             for task in done:
                 task.result()
         finally:
-            if not producer.done() and not request.cleaning:
-                producer.cancel()
+            if not producer.done():
+                if request.transport_io is not None:
+                    # Raw Task.cancel() bypasses httpcore's shield while it
+                    # is closing inside a read/exception unwind.
+                    request.transport_io.cancel()
+                elif not request.cleaning:
+                    producer.cancel()
             disconnect.cancel()
             stop.cancel()
             join = asyncio.gather(*tasks, return_exceptions=True)
