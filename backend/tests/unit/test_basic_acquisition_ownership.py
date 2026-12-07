@@ -91,7 +91,9 @@ async def test_basic_acquisition_retains_transport_close(
     monkeypatch.setattr(langfuse_openai, 'get_client', Mock(return_value=telemetry))
     for key in ('LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY', 'LANGFUSE_BASE_URL',
                 'LANGFUSE_TRACING_ENABLED', 'LANGFUSE_SAMPLE_RATE'):
-        monkeypatch.delenv(key, raising=False)
+        # Track originally absent keys too: the real factory writes os.environ.
+        monkeypatch.setenv(key, '')
+        monkeypatch.delenv(key)
     monkeypatch.setattr(base.settings, 'langfuse_tracing_enabled', configured_trace)
     monkeypatch.setattr(base.settings, 'langfuse_public_key', 'synthetic')
     monkeypatch.setattr(base.settings, 'langfuse_secret_key', 'synthetic')
