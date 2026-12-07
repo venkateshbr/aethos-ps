@@ -3,18 +3,30 @@
 import asyncio
 import signal
 import socket
+import sys
+import time
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
+from starlette.types import Message
 
-from app import green530
+from app import green530, main
+from app.core.stream_lifecycle import (
+    OwnedStreamingResponse,
+    PairedRequest,
+    closing_stream,
+    paired_request,
+)
+from app.core.tenant import TenantMiddleware
+from app.workers import procrastinate_app
 from tests.unit.test_green530_mcp_callback import cert_pair
 from tests.unit.test_green530_transport import EXECUTE, client_tls, wait_http
 
@@ -50,18 +62,18 @@ async def test_interrupt_lifespan_entry(pair: Any, monkeypatch: pytest.MonkeyPat
     entered = asyncio.Event()
     rolled_back = asyncio.Event()
 
-    @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        try:
-            entered.set()
-            await asyncio.Future()
-            pytest.fail("pending startup never became ready")
-            yield
-        finally:
-            await asyncio.sleep(0)
-            rolled_back.set()
+    async def open_queue() -> None:
+        entered.set()
+        await asyncio.Future()
 
-    monkeypatch.setattr(green530, "create_web_app", lambda: FastAPI(lifespan=lifespan))
+    async def close_queue() -> None:
+        await asyncio.sleep(0)
+        rolled_back.set()
+
+    queue = Mock(open_async=AsyncMock(side_effect=open_queue), close_async=AsyncMock(side_effect=close_queue))
+    monkeypatch.setattr(procrastinate_app, "app", queue)
+    monkeypatch.setattr(main.settings, "database_url", "postgresql://queue.invalid/synthetic")
+    monkeypatch.setattr(green530, "create_web_app", lambda: FastAPI(lifespan=main.lifespan))
     monkeypatch.setattr(green530, "STARTUP_SECONDS", 0.05, raising=False)
     async with asyncio.timeout(2):
         task = asyncio.create_task(green530.serve("10.1.2.3"))
@@ -75,6 +87,7 @@ async def test_interrupt_lifespan_entry(pair: Any, monkeypatch: pytest.MonkeyPat
                 with pytest.raises(TimeoutError, match="startup"):
                     await asyncio.wait_for(asyncio.shield(task), 0.5)
             assert rolled_back.is_set()
+            queue.close_async.assert_awaited_once()
             assert all(s.fileno() == -1 for s in sockets)
         finally:
             if not task.done():
@@ -118,6 +131,9 @@ async def test_pair_joins_active_requests_before_one_teardown(
             events.append(name)
 
     web, broker = FastAPI(lifespan=lifespan), FastAPI()
+    for app in (web, broker):
+        app.add_middleware(TenantMiddleware)
+        app.add_middleware(green530.RequestTelemetryMiddleware)
 
     @web.get("/health")
     async def health() -> dict[str, bool]:
@@ -130,7 +146,7 @@ async def test_pair_joins_active_requests_before_one_teardown(
                 yield "data: start\n\n"
                 await asyncio.Future()
 
-        return StreamingResponse(body(), media_type="text/event-stream")
+        return OwnedStreamingResponse(body(), media_type="text/event-stream")
 
     @broker.post(EXECUTE)
     async def execute() -> None:
@@ -139,17 +155,18 @@ async def test_pair_joins_active_requests_before_one_teardown(
 
     build_server = green530._server
 
-    def server(app: Any, ready: asyncio.Event, tls: Any) -> Any:
+    def server(
+        app: Any, ready: asyncio.Event, tls: Any, active: dict[asyncio.Task[None], PairedRequest]
+    ) -> Any:
         gates.append(ready)
-        instance = build_server(app, ready, tls)
+        instance = build_server(app, ready, tls, active)
         if trigger == ("broker" if tls else "web"):
             async def fail_loop() -> None:
                 await fail.wait()
                 raise RuntimeError("synthetic listener failure")
 
             instance.main_loop = fail_loop
-        # Make the pre-fix Uvicorn cancellation reachable in this fixture too.
-        instance.config.timeout_graceful_shutdown = 0
+
         return instance
 
     monkeypatch.setattr(green530, "create_web_app", lambda: web)
@@ -166,7 +183,8 @@ async def test_pair_joins_active_requests_before_one_teardown(
             ordinary, callback = urls
             await wait_http(client, ordinary + "/health")
             async with client.stream("GET", ordinary + "/stream") as response:
-                assert await anext(response.aiter_lines()) == "data: start"
+                lines = response.aiter_lines()
+                assert await anext(lines) == "data: start"
                 call = asyncio.create_task(client.post(callback + EXECUTE))
                 await entered["broker"].wait()
                 if trigger in ("signal", "deadline"):
@@ -198,3 +216,73 @@ async def test_pair_joins_active_requests_before_one_teardown(
             if not task.done() and handlers:
                 handlers[signal.SIGTERM]()
             await asyncio.gather(task, return_exceptions=True)
+            # Only the injected abort returns control to this loop.
+            synthetic = [t for t in asyncio.all_tasks() if t.get_name() == "green530 lifespan"]
+            for pending in synthetic:
+                pending.cancel()
+            await asyncio.gather(*synthetic, return_exceptions=True)
+
+
+async def test_sse_closes_nested_iterator_suspended_at_send() -> None:
+    sending = asyncio.Event()
+    close_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def upstream() -> AsyncIterator[str]:
+        try:
+            yield "data: start\n\n"
+        finally:
+            close_started.set()
+            await release.wait()
+
+    async def body() -> AsyncIterator[str]:
+        async with closing_stream(upstream()) as stream:
+            async for frame in stream:
+                yield frame
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body":
+            sending.set()
+            await asyncio.Future()
+
+    async def receive() -> Message:
+        return await asyncio.Future()
+
+    token = paired_request.set(PairedRequest())
+    try:
+        task = asyncio.create_task(OwnedStreamingResponse(body())({"type": "http"}, receive, send))
+        try:
+            async with asyncio.timeout(2):
+                await sending.wait()
+                task.cancel()
+                await close_started.wait()
+                assert not task.done()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    finally:
+        paired_request.reset(token)
+
+
+async def test_watchdog_exits_nonzero_without_unwinding() -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "tests.unit.test_green530_lifecycle", stdout=asyncio.subprocess.PIPE
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), 20)
+        assert process.returncode == 70
+        assert stdout == b"watchdog armed\n"
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+if __name__ == "__main__":
+    try:
+        with green530._watchdog(0.1, "synthetic blocking phase"):
+            print("watchdog armed", flush=True)
+            time.sleep(3)
+    finally:
+        print("unexpected cleanup", flush=True)

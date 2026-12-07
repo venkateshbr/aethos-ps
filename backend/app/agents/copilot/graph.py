@@ -32,6 +32,7 @@ from app.agents.suggestion_writer import write_agent_suggestion
 from app.agents.tool_registry import action_type_for_tool, risk_class_for_tool
 from app.core.config import settings
 from app.core.logging import trace_id_var
+from app.core.stream_lifecycle import closing_stream
 from app.services.agent_run_ledger import AgentRunLedger
 from app.services.agent_tool_policy import AgentToolPolicy, AgentToolPolicyDecision
 from app.services.collections_response_format import format_collections_reminder_result
@@ -607,11 +608,12 @@ class CopilotAgent:
         - ``{"error": "<msg>"}``           — graceful degradation on LLM failure
         """
         try:
-            async for frame in self._run_agentic_loop(
+            async with closing_stream(self._run_agentic_loop(
                 user_message,
                 thread_id=thread_id,
-            ):
-                yield frame
+            )) as frames:
+                async for frame in frames:
+                    yield frame
         except openai.APIConnectionError:
             logger.warning(
                 "OpenRouter API connection error",

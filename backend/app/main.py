@@ -72,9 +72,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             from app.workers.procrastinate_app import app as queue_app
             await queue_app.open_async()
+        except asyncio.CancelledError:
+            # The connector can own a pool before open(wait=True) completes.
+            # Roll back partial startup in the same lifespan task.
+            if getattr(app.state, "green530_paired", False) is True and queue_app is not None:
+                await queue_app.close_async()
+            raise
         except Exception as exc:
             import logging as _logging
             queue_logger = _logging.getLogger(__name__)
+            if getattr(app.state, "green530_paired", False) is True and queue_app is not None:
+                await queue_app.close_async()
             if _queue_required(settings):
                 queue_logger.error(
                     "Required Procrastinate connector failed to open — "
@@ -96,7 +104,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             try:
                 await queue_app.close_async()
             except Exception:
-                pass
+                if getattr(app.state, "green530_paired", False) is True:
+                    raise
 
         try:
             from app.agents.base import flush_langfuse
