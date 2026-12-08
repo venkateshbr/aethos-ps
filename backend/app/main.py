@@ -11,15 +11,17 @@ import time as _time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.api.v1.endpoints import atlas_tools
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.core.paired_stop import paired_stop, stop_failed, stop_phase
 from app.core.rate_limit import RateLimitMiddleware, RateLimitRule, build_rate_limiter
 from app.core.tenant import TenantMiddleware
 from app.services.operational_telemetry import telemetry
@@ -63,6 +65,7 @@ class RequestTelemetryMiddleware(BaseHTTPMiddleware):
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan: setup → yield → teardown."""
     configure_logging()
+    paired = getattr(app.state, "green530_paired", False) is True
 
     # Open the Procrastinate connector if a DATABASE_URL is configured.
     # Degrades gracefully when unset (dev / test envs without the queue).
@@ -71,7 +74,31 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             from app.workers.procrastinate_app import app as queue_app
             await queue_app.open_async()
-        except Exception as exc:
+        except (asyncio.CancelledError, Exception) as exc:
+            if paired and queue_app is not None:
+                # Publish ownership before the first rollback await. Paired
+                # stop may cancel entry, but never an already-started close.
+                if state := paired_stop.get():
+                    state.rollback_started = True
+                    if not isinstance(exc, asyncio.CancelledError):
+                        state.fail(exc)
+                        state.note_trigger("queue open failure")
+                stop_phase("queue rollback")
+                try:
+                    await queue_app.close_async()
+                except asyncio.CancelledError as rollback:
+                    # An internally cancelled close is not a settled rollback.
+                    failure = RuntimeError("queue rollback cancelled")
+                    stop_failed(failure)
+                    raise failure from rollback
+                except Exception as rollback:
+                    stop_failed(rollback)
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise rollback from exc
+                    raise exc from ExceptionGroup("queue rollback failed", [rollback])
+                raise
+            if isinstance(exc, asyncio.CancelledError) or paired:
+                raise
             import logging as _logging
             queue_logger = _logging.getLogger(__name__)
             if _queue_required(settings):
@@ -88,81 +115,101 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
             queue_app = None
 
-    yield
-
-    if queue_app is not None:
-        try:
-            await queue_app.close_async()
-        except Exception:
-            pass
-
     try:
-        from app.agents.base import flush_langfuse
+        yield
+    finally:
+        if paired:
+            from app.agents.base import shutdown_langfuse
 
-        flush_langfuse()
-    except Exception:
-        pass
+            failures = []
+            stop_phase("queue teardown")
+            try:
+                if queue_app is not None:
+                    await queue_app.close_async()
+            except Exception as exc:
+                stop_failed(exc)
+                exc.add_note("green530 phase: queue teardown")
+                failures.append(exc)
+            except asyncio.CancelledError as exc:
+                failure = RuntimeError("queue teardown cancelled")
+                stop_failed(failure)
+                failure.__cause__ = exc
+                failures.append(failure)
+            stop_phase("telemetry teardown")
+            try:
+                shutdown_langfuse()
+            except Exception as exc:
+                stop_failed(exc)
+                failures.append(exc)
+            if failures:
+                raise ExceptionGroup("green530 shared teardown failed", failures)
+        else:
+            if queue_app is not None:
+                try:
+                    await queue_app.close_async()
+                except Exception:
+                    pass
+            try:
+                from app.agents.base import flush_langfuse
+
+                flush_langfuse()
+            except Exception:
+                pass
 
 
-app = FastAPI(
-    title="Aethos PS API",
-    version="0.1.0",
-    lifespan=lifespan,
-    # Disable interactive docs in production to reduce attack surface
-    docs_url="/docs" if settings.debug else None,
-    redoc_url=None,
-)
+BROKER_PREFIX = "/api/v1/atlas-tools"
+health_router = APIRouter()
 
-# ---------------------------------------------------------------------------
-# Middleware (order matters — outermost registered last in Starlette)
-# ---------------------------------------------------------------------------
 
-# CORS must be before TenantMiddleware so pre-flight OPTIONS requests pass through
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-app.add_middleware(TenantMiddleware)
-app.add_middleware(
-    RateLimitMiddleware,
-    enabled=settings.rate_limit_enabled,
-    limiter=build_rate_limiter(),
-    rules=[
-        RateLimitRule(
-            name="signup",
-            method="POST",
-            path_prefix="/api/v1/auth/signup",
-            max_requests=settings.rate_limit_signup_max_requests,
-            window_seconds=settings.rate_limit_window_seconds,
-        ),
-        RateLimitRule(
-            name="public_invoice",
-            method="GET",
-            path_prefix="/api/v1/public/invoices/",
-            max_requests=settings.rate_limit_public_invoice_max_requests,
-            window_seconds=settings.rate_limit_window_seconds,
-        ),
-    ],
-)
-app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(RequestTelemetryMiddleware)
-
-# ---------------------------------------------------------------------------
-# Routers
-# ---------------------------------------------------------------------------
-
-app.include_router(api_router, prefix="/api/v1")
+def create_web_app(*, legacy_broker: bool = False) -> FastAPI:
+    """Ordinary API; only the explicit legacy entrypoint includes the broker."""
+    web = FastAPI(
+        title="Aethos PS API",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url="/docs" if settings.debug else None,
+        redoc_url=None,
+    )
+    # Middleware order is unchanged (outermost added last).
+    web.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    web.add_middleware(TenantMiddleware)
+    web.add_middleware(
+        RateLimitMiddleware,
+        enabled=settings.rate_limit_enabled,
+        limiter=build_rate_limiter(),
+        rules=[
+            RateLimitRule(
+                name="signup", method="POST", path_prefix="/api/v1/auth/signup",
+                max_requests=settings.rate_limit_signup_max_requests,
+                window_seconds=settings.rate_limit_window_seconds,
+            ),
+            RateLimitRule(
+                name="public_invoice", method="GET", path_prefix="/api/v1/public/invoices/",
+                max_requests=settings.rate_limit_public_invoice_max_requests,
+                window_seconds=settings.rate_limit_window_seconds,
+            ),
+        ],
+    )
+    web.add_middleware(SecurityHeadersMiddleware)
+    web.add_middleware(RequestTelemetryMiddleware)
+    web.include_router(api_router, prefix="/api/v1")
+    if legacy_broker:
+        web.include_router(atlas_tools.router, prefix=BROKER_PREFIX, tags=["atlas-tools"])
+    web.include_router(health_router)
+    return web
 
 # ---------------------------------------------------------------------------
 # Top-level health endpoints (no auth, no tenant context required)
 # ---------------------------------------------------------------------------
 
 
-@app.get("/health", tags=["ops"])
+@health_router.get("/health", tags=["ops"])
 async def health() -> dict[str, str]:
     """Liveness probe — Cloud Run / Kubernetes."""
     return {
@@ -172,7 +219,7 @@ async def health() -> dict[str, str]:
     }
 
 
-@app.get("/health/ready", tags=["ops"])
+@health_router.get("/health/ready", tags=["ops"])
 async def health_ready() -> dict[str, object]:
     """Readiness probe — checked before routing traffic.
 
@@ -247,7 +294,7 @@ async def health_ready() -> dict[str, object]:
     }
 
 
-@app.get("/health/signup-ready", tags=["ops"])
+@health_router.get("/health/signup-ready", tags=["ops"])
 async def signup_ready() -> dict[str, object]:
     """Read-only Stripe capability gate for public tenant signup.
 
@@ -306,3 +353,13 @@ def _queue_required(runtime_settings: object) -> bool:
         return True
     extraction_mode = str(getattr(runtime_settings, "extraction_mode", "sync") or "sync").lower()
     return extraction_mode == "async"
+
+
+def __getattr__(name: str) -> FastAPI:
+    # Retain the legacy `uvicorn app.main:app` contract without constructing
+    # or registering a combined app in the split-listener process.
+    if name != "app":
+        raise AttributeError(name)
+    legacy = create_web_app(legacy_broker=True)
+    globals()[name] = legacy
+    return legacy
