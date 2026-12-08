@@ -7,8 +7,13 @@ allowlisted Aethos API/service path.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
+import ssl
+import sys
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -22,6 +27,12 @@ mcp = FastMCP("aethos")
 
 _DEFAULT_BASE_URL = "http://api:8080"
 _EXECUTE_PATH = "/api/v1/atlas-tools/execute"
+_LEGACY_URL_ENV = "AETHOS_INTERNAL_API_URL"
+_GREEN_URL = "https://127.0.0.1:18011"
+_GREEN_URL_ENV = "AETHOS_GREEN530_BROKER_URL"
+_GREEN_PIN_ENV = "AETHOS_GREEN530_BROKER_CERT_SHA256"
+_GREEN_CERT = Path("/etc/aethos-hermes-runtime/green530-broker.pem")
+_green530 = False
 
 
 @mcp.tool()
@@ -525,6 +536,39 @@ async def aethos_r2r_accounting_decision_trail_read_pack(
     )
 
 
+def _broker_client_options() -> dict[str, Any]:
+    if not _green530:
+        if _GREEN_URL_ENV in os.environ or _GREEN_PIN_ENV in os.environ:
+            raise RuntimeError("Green530 broker configuration requires --green530")
+        return {"base_url": os.getenv(_LEGACY_URL_ENV, _DEFAULT_BASE_URL).rstrip("/")}
+
+    if os.getenv(_GREEN_URL_ENV) != _GREEN_URL or _LEGACY_URL_ENV in os.environ:
+        raise RuntimeError("Green530 requires its exact private broker URL and no legacy URL override")
+
+    try:
+        with _GREEN_CERT.open(encoding="ascii") as source:
+            pem = source.read(8193)
+        if len(pem) > 8192 or not re.fullmatch(
+            r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?", pem
+        ):
+            raise ValueError("expected one certificate")
+        der = ssl.PEM_cert_to_DER_cert(pem.strip())
+        if hashlib.sha256(der).hexdigest() != os.getenv(_GREEN_PIN_ENV):
+            raise ValueError("certificate does not match the reviewed pin")
+
+        # No OS or environment roots; only the reviewed self-signed server leaf.
+        # TLS authenticates the connection before HTTP can send either credential.
+        verify = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        verify.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+        verify.load_verify_locations(cadata=pem)
+        if verify.cert_store_stats() != {"x509": 1, "crl": 0, "x509_ca": 0}:
+            raise ValueError("expected one non-CA server certificate")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Green530 broker certificate or reviewed pin is invalid or unavailable") from exc
+
+    return {"base_url": _GREEN_URL, "verify": verify, "trust_env": False, "follow_redirects": False}
+
+
 async def _execute(
     tool_name: str,
     context_ref: str,
@@ -534,7 +578,7 @@ async def _execute(
     if not token:
         raise RuntimeError("Aethos tool broker token is not configured")
 
-    base_url = os.getenv("AETHOS_INTERNAL_API_URL", _DEFAULT_BASE_URL).rstrip("/")
+    client_options = _broker_client_options()
     timeout = float(os.getenv("AETHOS_TOOL_TIMEOUT_SECONDS", "30"))
     payload = {
         "context_ref": context_ref,
@@ -544,11 +588,16 @@ async def _execute(
     headers = {"Authorization": f"Bearer {token}"}
 
     try:
-        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
             response = await client.post(_EXECUTE_PATH, json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 403:
+            return {
+                "policy_denied": True,
+                "error": "You do not have permission to perform this ERP operation, or it has been disabled.",
+            }
         raise RuntimeError(
             f"Aethos tool broker rejected {tool_name} with HTTP {exc.response.status_code}"
         ) from exc
@@ -563,5 +612,14 @@ def _optional_args(arguments: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in arguments.items() if value is not None}
 
 
-if __name__ == "__main__":
+def main(args: list[str]) -> None:
+    global _green530
+    if args not in ([], ["--green530"]):
+        raise SystemExit("usage: aethos_mcp_server.py [--green530]")
+    _green530 = bool(args)
+    _broker_client_options()  # Fail before advertising tools on misconfiguration.
     mcp.run()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
