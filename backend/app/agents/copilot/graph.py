@@ -19,7 +19,7 @@ import difflib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -35,11 +35,11 @@ from app.agents.tool_registry import action_type_for_tool, risk_class_for_tool
 from app.core.config import settings
 from app.core.logging import trace_id_var
 from app.core.stream_lifecycle import (
+    closing_context,
     closing_stream,
     own_httpx_response_close,
     paired_request,
     read_stream_transport,
-    stream_cleanup,
 )
 from app.services.agent_run_ledger import AgentRunLedger
 from app.services.agent_tool_policy import AgentToolPolicy, AgentToolPolicyDecision
@@ -115,7 +115,8 @@ async def _transport_chunks(chunks: AsyncIterator[Any]) -> AsyncIterator[Any]:
 
 
 @asynccontextmanager
-async def _owned_completion_chunks(stream: Any) -> AsyncIterator[AsyncIterator[Any]]:
+async def _completion_chunks(acquire: Awaitable[Any]) -> AsyncIterator[AsyncIterator[Any]]:
+    stream = await acquire
     chunks = aiter(stream)
     if paired_request.get() is None or not isinstance(stream, AsyncStream):
         yield chunks
@@ -126,10 +127,10 @@ async def _owned_completion_chunks(stream: Any) -> AsyncIterator[AsyncIterator[A
     try:
         yield _transport_chunks(chunks)
     finally:
-        with stream_cleanup():
-            # Also end the SDK generation on consumer-side processing errors.
-            async with closing_stream(chunks):
-                await stream.close()
+        # closing_context shields this exit, including when a stop raced a
+        # successful acquisition. Also end the SDK generation on processing errors.
+        async with closing_stream(chunks):
+            await stream.close()
 
 
 class CopilotAgent:
@@ -850,7 +851,7 @@ class CopilotAgent:
         model_chain = self._model_chain()
         model_used: str = model_chain[0]
 
-        stream = await self.client.chat.completions.create(
+        acquire = self.client.chat.completions.create(
             model=model_chain[0],
             extra_body={"models": model_chain},
             max_tokens=_MAX_TOKENS,
@@ -859,7 +860,9 @@ class CopilotAgent:
             stream=True,
         )
 
-        async with _owned_completion_chunks(stream) as chunks:
+        # The SDK can unwind a failed exchange in httpcore before returning a
+        # stream. Cancel acquisition I/O without interrupting shielded close.
+        async with closing_context(_completion_chunks(acquire)) as chunks:
             async for chunk in chunks:
                 if getattr(chunk, "model", None):
                     model_used = chunk.model
