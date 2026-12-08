@@ -28,7 +28,7 @@ jobs:
           bp() {
             local name="$1" context="$2" file="$3" repo="ghcr.io/venkateshbr/aethos-ps-$1"
             local metadata="$RUNNER_TEMP/aethos-$name.json" digest
-            docker buildx build --platform linux/amd64 --push --metadata-file "$metadata" \
+            docker buildx build --platform linux/amd64 --target green530 --push --metadata-file "$metadata" \
               --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               -t "$repo:$GITHUB_SHA" -f "$context/$file" "$context" >&2

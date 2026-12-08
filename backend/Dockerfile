@@ -50,6 +50,7 @@ CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} --wor
 
 # Default green launch is intentionally incomplete without the sealed IP.
 FROM runtime AS green530
+LABEL tech.ishirock.aethos.build-target="green530"
 CMD ["/app/.venv/bin/python", "-m", "app.green530"]
 
 FROM runtime AS legacy

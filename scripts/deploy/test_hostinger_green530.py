@@ -27,7 +27,9 @@ MANIFESTS = {s: json.dumps(dict(schemaVersion=2, mediaType=g.MANIFEST_TYPES[0],
     for s, i in zip(g.SERVICES, '123', strict=True)}
 PINS = {s: dict(manifest='sha256:' + hashlib.sha256(raw).hexdigest(),
     config_digest=json.loads(raw)['config']['digest'], image_entrypoint=None,
-    image_cmd=['synthetic-default'], argv=sum(g.STARTUP[s], [])) for s, raw in MANIFESTS.items()}
+    image_cmd=(['/app/.venv/bin/python', '-m', 'app.green530'] if s == 'api'
+               else ['nginx', '-g', 'daemon off;']), argv=sum(g.STARTUP[s], []))
+    for s, raw in MANIFESTS.items()}
 SEALS = {sha: dict(base=g.BASE, green_contract=g.FIRST, artifact_sha256='c' * 64,
                    artifact_id=1, images=PINS) for sha in (A, B)}
 ENV = {k: 'synthetic-$x-${NAME}' for k in g.REQUIRED}
@@ -103,7 +105,8 @@ class FakeDocker:
             pin = PINS[svc]
             return json.dumps([{'Id': pin['manifest'], 'Os': 'linux', 'Architecture': 'amd64',
                                 'Descriptor': {'digest': pin['manifest'], 'mediaType': g.MANIFEST_TYPES[0]},
-                                'Config': {'Labels': {'org.opencontainers.image.revision': sha},
+                                'Config': {'Labels': {'org.opencontainers.image.revision': sha,
+                                                      'tech.ishirock.aethos.build-target': 'green530'},
                                            'Cmd': pin['image_cmd'], **self.image_override},
                                 'RepoDigests': [ref.split(':')[0] + '@' + pin['manifest']], **self.inspect_override}])
         assert args[:8] == ('compose', '--project-name', g.PROJECT, '--project-directory', str(self.root),
@@ -203,6 +206,19 @@ class Transaction(unittest.TestCase):
         with self.assertRaisesRegex(g.Hold, 'image defaults mismatch'):
             self.apply('stage', A)
         self.assert_no_up()
+
+    def test_preflight_rejects_legacy_target_without_image_write(self):
+        self.fake.image_override = {'Labels': {'org.opencontainers.image.revision': A},
+                                    'Cmd': PINS['api']['image_cmd']}
+        self.prepare('stage', A)
+        with self.assertRaisesRegex(g.Hold, 'image defaults mismatch'):
+            self.apply('stage', A)
+        self.assert_no_up()
+
+    def test_seal_rejects_legacy_api_image_cmd(self):
+        bad = {**PINS, 'api': {**PINS['api'], 'image_cmd': ['sh', '-c', 'uvicorn app.main:app']}}
+        with self.assertRaisesRegex(g.Hold, 'Invalid image/startup seal'):
+            g.release(A, {A: {**SEALS[A], 'images': bad}})
 
     def test_pending_status_after_readiness_failure_is_read_only(self):
         self.prepare('stage', A)
@@ -491,6 +507,30 @@ class OfflineCompose(unittest.TestCase):
 
 
 class Contract(unittest.TestCase):
+    def test_integrated_green_stage_never_starts_legacy_combined_broker(self):
+        entry, args = g.STARTUP['api']
+        self.assertEqual(entry, ['/app/.venv/bin/uvicorn'])
+        self.assertEqual(args, ['app.main:create_web_app', '--factory', '--host', '0.0.0.0',
+                                '--port', '8080', '--workers', '1', '--no-proxy-headers'])
+        self.assertNotIn('app.main:app', sum((list(x) for x in g.STARTUP['api']), []))
+
+    def test_publisher_explicitly_builds_all_green_targets(self):
+        workflow = Path(__file__).resolve().parents[2] / '.github/workflows/publish-hostinger-530.yml'
+        text = workflow.read_text()
+        self.assertIn('docker buildx build --platform linux/amd64 --target green530 --push', text)
+        self.assertIn('bp api backend Dockerfile', text)
+        self.assertIn('bp frontend frontend Dockerfile.prod', text)
+        self.assertIn('bp timesheet frontend Dockerfile.timesheet.prod', text)
+        for dockerfile in ('backend/Dockerfile', 'frontend/Dockerfile.prod',
+                           'frontend/Dockerfile.timesheet.prod'):
+            source = (workflow.parents[2] / dockerfile).read_text()
+            stage = source.split('FROM runtime AS green530\n', 1)[1].split('FROM runtime AS legacy', 1)[0]
+            self.assertIn('LABEL tech.ishirock.aethos.build-target="green530"', stage)
+        for dockerfile in ('frontend/Dockerfile.prod', 'frontend/Dockerfile.timesheet.prod'):
+            source = (workflow.parents[2] / dockerfile).read_text()
+            stage = source.split('FROM runtime AS green530\n', 1)[1].split('FROM runtime AS legacy', 1)[0]
+            self.assertIn('COPY nginx.green530-deny.conf /etc/nginx/aethos/green530.conf', stage)
+
     def test_no_unpublished_revision(self):
         with self.assertRaisesRegex(g.Hold, 'published and approved'):
             g.release(g.FIRST, {})

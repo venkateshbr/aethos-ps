@@ -29,8 +29,11 @@ OWNER = 'tech.ishirock.aethos.deploy-owner'
 GENERATION = 'tech.ishirock.aethos.green-generation'
 PLATFORM = 'linux/amd64'
 STARTUP = {
-    'api': (['/app/.venv/bin/uvicorn'], ['app.main:app', '--host', '0.0.0.0', '--port', '8080',
-                                         '--workers', '2', '--log-level', 'info']),
+    # Dark app-only stage: the legacy app.main:app exports the broker route.
+    # Private callback admission belongs to a separately reviewed split launcher.
+    'api': (['/app/.venv/bin/uvicorn'], ['app.main:create_web_app', '--factory',
+                                         '--host', '0.0.0.0', '--port', '8080',
+                                         '--workers', '1', '--no-proxy-headers']),
     'frontend': (['/usr/sbin/nginx'], ['-g', 'daemon off;']),
     'timesheet': (['/usr/sbin/nginx'], ['-g', 'daemon off;']),
 }
@@ -81,6 +84,7 @@ def release(sha, approved):
         require(set(pin) == {'manifest', 'config_digest', 'image_entrypoint', 'image_cmd', 'argv'}
                 and all(hexval(pin[k], 64, 'sha256:') for k in ('manifest', 'config_digest'))
                 and pin['argv'] == list(sum(STARTUP[s], []))
+                and (s != 'api' or pin['image_cmd'] == ['/app/.venv/bin/python', '-m', 'app.green530'])
                 and all(pin[k] is None or (isinstance(pin[k], list) and
                         all(isinstance(x, str) and x.isprintable() for x in pin[k]))
                         for k in ('image_entrypoint', 'image_cmd')), 'Invalid image/startup seal')
@@ -323,7 +327,9 @@ class Docker:
                     'Selected platform manifest or config identity mismatch')
             config = img['Config']
             labels = config.get('Labels') or {}
-            require(labels.get('org.opencontainers.image.revision') == sha and not config.get('Volumes')
+            require(labels.get('org.opencontainers.image.revision') == sha
+                    and labels.get('tech.ishirock.aethos.build-target') == 'green530'
+                    and not config.get('Volumes')
                     and config.get('Entrypoint') == pin['image_entrypoint'] and config.get('Cmd') == pin['image_cmd']
                     and not any(k.lower().startswith('traefik.') or k.startswith('com.docker.compose.')
                                 or k in (OWNER, GENERATION) for k in labels)
