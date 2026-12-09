@@ -30,3 +30,9 @@ HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD curl -sf http://127.0.0.1/health.txt || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]
+
+FROM runtime AS green530
+LABEL tech.ishirock.aethos.build-target="green530"
+COPY nginx.green530-deny.conf /etc/nginx/aethos/green530.conf
+
+FROM runtime AS legacy

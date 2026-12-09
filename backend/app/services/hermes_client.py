@@ -21,6 +21,12 @@ from typing import Any
 
 import httpx
 
+from app.core.stream_lifecycle import (
+    closing_context,
+    own_httpx_response_close,
+    read_stream_transport,
+)
+
 # Transient failures worth a bounded retry on the non-streaming path. 4xx
 # (except 429, handled separately) is a caller/config error and is not retried.
 _RETRYABLE_STATUS = {429, 502, 503, 504}
@@ -36,6 +42,16 @@ _RETRYABLE_EXC = (
 def _hermes_timeout(read_seconds: float) -> httpx.Timeout:
     """Split timeouts: fail fast on connect, allow long agentic reads."""
     return httpx.Timeout(read_seconds, connect=5.0, write=10.0, pool=5.0)
+
+
+
+async def _owned_lines(lines: AsyncIterator[str]) -> AsyncIterator[str]:
+    while True:
+        try:
+            line = await read_stream_transport(anext(lines))
+        except StopAsyncIteration:
+            return
+        yield line
 
 
 class HermesClient:
@@ -131,10 +147,11 @@ class HermesClient:
             model=model,
             stream=True,
         )
-        async with self._new_client() as client:
-            async with client.stream("POST", "/v1/responses", json=payload) as response:
+        async with closing_context(self._new_client()) as client:
+            async with closing_context(client.stream("POST", "/v1/responses", json=payload)) as response:
                 response.raise_for_status()
-                async for line in response.aiter_lines():
+                own_httpx_response_close(response)
+                async for line in _owned_lines(response.aiter_lines()):
                     for text in _assistant_text_from_sse_line(line):
                         yield text
 

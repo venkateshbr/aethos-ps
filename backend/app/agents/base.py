@@ -6,19 +6,24 @@ Never send un-masked text to an external LLM API.
 
 from __future__ import annotations
 
+import atexit
 import base64
 import logging
 import os
 import re
 import string
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from openai import AsyncOpenAI as StandardAsyncOpenAI
 from openai import OpenAI as StandardOpenAI
+from opentelemetry import trace as otel_trace
+from opentelemetry.sdk.trace import TracerProvider
 
 from app.core.config import settings
 from app.core.logging import tenant_id_var, trace_id_var
+from app.core.paired_stop import paired_stop, stop_failed, stop_phase
 from app.domain.pii import (  # noqa: F401  (mask_pii re-exported for agent modules)
     _detect_pii_types,
     mask_pii,
@@ -39,6 +44,7 @@ except Exception:  # pragma: no cover - dependency may be absent in old envs.
 
 
 _langfuse_client: Any | None = None
+_owned_langfuse_provider: TracerProvider | None = None
 
 
 @dataclass
@@ -177,6 +183,46 @@ def flush_langfuse() -> None:
         logger.warning("langfuse_flush_failed", exc_info=True)
 
 
+def shutdown_langfuse() -> None:
+    """Paired only: pinned Langfuse shutdown sequence with checked flush."""
+    client = _langfuse_client
+    if client is None:
+        return
+    # Mirror the pinned resource-manager shutdown, not Langfuse.flush(),
+    # which discards the provider boolean. Explicitly own each bounded stage.
+    stop_phase("telemetry resource lookup")
+    resource = client._resources
+    if resource is None:
+        return
+    provider = resource.tracer_provider
+    atexit.unregister(resource.shutdown)
+    failures: list[Exception] = []
+
+    def finish(phase: str, action: Callable[[], None]) -> None:
+        stop_phase(phase)
+        try:
+            action()
+        except Exception as exc:
+            stop_failed(exc)
+            exc.add_note(f"green530 phase: {phase}")
+            failures.append(exc)
+
+    def flush_provider() -> None:
+        if provider.force_flush() is not True:
+            raise RuntimeError("telemetry force_flush did not succeed")
+
+    if provider is not None and not isinstance(provider, otel_trace.ProxyTracerProvider):
+        finish("telemetry force_flush", flush_provider)
+    finish("telemetry score queue", lambda: resource._score_ingestion_queue.join())
+    finish("telemetry media queue", lambda: resource._media_upload_queue.join())
+    finish("telemetry consumer shutdown", resource._stop_and_join_consumer_threads)
+    owned = _owned_langfuse_provider
+    if owned is not None and provider is owned:
+        finish("telemetry provider shutdown", owned.shutdown)
+    if failures:
+        raise ExceptionGroup("green530 telemetry shutdown failed", failures)
+
+
 def _initialise_langfuse_client() -> None:
     """Remember the real SDK client before the first instrumented call.
 
@@ -185,9 +231,16 @@ def _initialise_langfuse_client() -> None:
     teardown. Langfuse registers its own worker-process shutdown hook when this
     client is created, so CLI workers retain graceful telemetry delivery.
     """
-    global _langfuse_client
+    global _langfuse_client, _owned_langfuse_provider
     if _langfuse_client is None and LangfuseGetClient is not None:
+        previous = otel_trace.get_tracer_provider() if paired_stop.get() is not None else None
         _langfuse_client = LangfuseGetClient()
+        if isinstance(previous, otel_trace.ProxyTracerProvider):
+            provider = getattr(getattr(_langfuse_client, "_resources", None), "tracer_provider", None)
+            if isinstance(provider, TracerProvider) and provider is otel_trace.get_tracer_provider():
+                # In this launcher's sole SDK initialization path Langfuse
+                # installs the default provider only when it found a proxy.
+                _owned_langfuse_provider = provider
 
 
 def _langfuse_available() -> bool:

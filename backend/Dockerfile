@@ -47,3 +47,10 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
 # Cloud Run injects $PORT; default to 8080 for local docker run.
 # 2 workers is safe for 2 vCPU Cloud Run instance; revisit after load tests.
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers 2 --log-level info"]
+
+# Default green launch is intentionally incomplete without the sealed IP.
+FROM runtime AS green530
+LABEL tech.ishirock.aethos.build-target="green530"
+CMD ["/app/.venv/bin/python", "-m", "app.green530"]
+
+FROM runtime AS legacy

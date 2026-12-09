@@ -35,6 +35,7 @@ from app.core.auth import CurrentUser, get_current_user
 from app.core.config import settings as runtime_settings
 from app.core.db import get_service_role_client, get_user_rls_client
 from app.core.logging import trace_id_var
+from app.core.stream_lifecycle import OwnedStreamingResponse, closing_stream, paired_request
 from app.core.tenant import get_tenant_id
 from app.models.ai_settings import AiSettingsResponse
 from app.repositories.chat_repo import ChatRepository
@@ -348,24 +349,25 @@ async def send_message(
                     replay_pointer=f"chat_threads/{thread_id}",
                 )
 
-            async for frame in runtime.stream_message(
+            async with closing_stream(runtime.stream_message(
                 user_message=payload.content,
                 thread_id=thread_id,
-            ):
-                yield frame
+            )) as frames:
+                async for frame in frames:
+                    yield frame
 
-                # Parse the frame payload to accumulate assistant reply
-                try:
-                    raw = frame[len("data: ") :].strip()
-                    parsed = json.loads(raw)
-                    if "delta" in parsed:
-                        accumulated_text.append(parsed["delta"])
-                    if "done" in parsed:
-                        finish_reason = parsed.get("finish_reason", "stop")
-                    if "error" in parsed:
-                        had_error = True
-                except (ValueError, KeyError):
-                    pass
+                    # Parse the frame payload to accumulate assistant reply
+                    try:
+                        raw = frame[len("data: ") :].strip()
+                        parsed = json.loads(raw)
+                        if "delta" in parsed:
+                            accumulated_text.append(parsed["delta"])
+                        if "done" in parsed:
+                            finish_reason = parsed.get("finish_reason", "stop")
+                        if "error" in parsed:
+                            had_error = True
+                    except (ValueError, KeyError):
+                        pass
 
             # Persist assistant reply (even on error — record what we got)
             assistant_content = "".join(accumulated_text) or None
@@ -437,14 +439,17 @@ async def send_message(
                     )
                     return
             if stage == "atlas_runtime":
-                async for frame in stream_runtime(ai_settings):
-                    yield frame
+                async with closing_stream(stream_runtime(ai_settings)) as frames:
+                    async for frame in frames:
+                        yield frame
                 return
 
-        async for frame in stream_runtime(ai_settings):
-            yield frame
+        async with closing_stream(stream_runtime(ai_settings)) as frames:
+            async for frame in frames:
+                yield frame
 
-    return StreamingResponse(
+    response_type = OwnedStreamingResponse if paired_request.get() else StreamingResponse
+    return response_type(
         event_stream(),
         media_type="text/event-stream",
         headers={
