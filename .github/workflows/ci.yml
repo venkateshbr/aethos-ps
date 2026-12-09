@@ -60,9 +60,9 @@ jobs:
         working-directory: backend
         run: uv run ruff check app/ tests/
 
-  # ── 1b. Backend type check ─────────────────────────────────────────────────
+  # ── 1b. Incremental release type gate; NOT full backend typing ───────────
   backend-typecheck:
-    name: Backend type check (mypy)
+    name: Backend incremental #530 type gate (six modules)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,9 +71,9 @@ jobs:
           python-version: "3.12"
       - name: Install uv
         run: pip install uv
-      - name: Run mypy
+      - name: Check explicit release modules and negative control
         working-directory: backend
-        run: uv run mypy app/ || echo "::warning::Type check warnings"
+        run: uv run --with mypy==2.4.1 python -m scripts.check_green530_types --self-test
 
   # ── 1c. Backend dependency audit ──────────────────────────────────────────
   backend-audit:

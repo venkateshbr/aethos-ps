@@ -265,7 +265,10 @@ async def _serve(broker_ip: str, state: PairedStop) -> StopOutcome:
 
     with ExitStack() as stack:
         for signum in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(signum, lambda sig=signum: request_stop(sig))
+            def on_signal(sig: signal.Signals = signum) -> None:
+                request_stop(sig)
+
+            loop.add_signal_handler(signum, on_signal)
             stack.callback(loop.remove_signal_handler, signum)
         deadline = loop.time() + STARTUP_SECONDS
         # Keep the original clock armed through any pre-ready rollback.

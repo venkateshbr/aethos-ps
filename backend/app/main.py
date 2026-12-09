@@ -72,7 +72,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     queue_app = None
     if settings.database_url:
         try:
-            from app.workers.procrastinate_app import app as queue_app
+            from app.workers.procrastinate_app import app as queue_worker_app
+
+            queue_app = queue_worker_app
             await queue_app.open_async()
         except (asyncio.CancelledError, Exception) as exc:
             if paired and queue_app is not None:
