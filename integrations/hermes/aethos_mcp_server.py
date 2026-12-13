@@ -276,6 +276,19 @@ async def aethos_approval_controls_read_pack(
 
 
 @mcp.tool()
+async def aethos_finance_ops_run_check(
+    context_ref: str,
+    period: str | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Run the read-only daily finance ops check (AR, AP, WIP, close, action queue)."""
+    arguments: dict[str, Any] = {"limit": limit}
+    if period:
+        arguments["period"] = period
+    return await _execute("aethos.finance_ops.run_check", context_ref, arguments)
+
+
+@mcp.tool()
 async def aethos_finance_ops_create_action_plan(
     context_ref: str,
     period: str | None = None,

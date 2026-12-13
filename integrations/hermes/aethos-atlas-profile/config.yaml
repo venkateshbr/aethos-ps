@@ -57,6 +57,7 @@ mcp_servers:
         - aethos_operational_health_read_pack
         - aethos_configuration_telemetry_read_pack
         - aethos_approval_controls_read_pack
+        - aethos_finance_ops_run_check
         - aethos_finance_ops_create_action_plan
         - aethos_o2c_draft_invoice
         - aethos_o2c_collections_read_pack

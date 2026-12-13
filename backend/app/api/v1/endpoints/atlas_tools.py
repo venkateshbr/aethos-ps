@@ -956,6 +956,22 @@ async def _run_copilot_policy_tool(
     return await agent._execute_tool_with_policy(tool_name, tool_input)
 
 
+async def _run_finance_ops_check(
+    db: Client,
+    context: AtlasToolContext,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    # Only validated limit/period are read: tenant and user come from the resolved
+    # context, so any tenant_id/user_id smuggled into the arguments is ignored.
+    tool_input: dict[str, Any] = {
+        "limit": _int_arg(arguments.get("limit"), default=10, minimum=1, maximum=25)
+    }
+    period = _optional_period(arguments.get("period"))
+    if period is not None:
+        tool_input["period"] = period
+    return await _run_copilot_policy_tool(db, context, "run_finance_ops_check", tool_input)
+
+
 def _period_end_date(period: str) -> str:
     year_text, month_text = period.split("-", 1)
     year = int(year_text)
@@ -1387,6 +1403,13 @@ _TOOL_DISPATCH: dict[str, BrokerTool] = {
     ),
     "aethos.approval_controls.read_pack": BrokerTool(
         _approval_controls_read_pack, "read_only", ("inbox.read", "agent.autonomy.read")
+    ),
+    "aethos.finance_ops.run_check": BrokerTool(
+        _run_finance_ops_check,
+        "read_only",
+        tuple(dict.fromkeys((*_CONTROL_ROOM_READ, "reports.read", "invoices.read", "bills.read"))),
+        "run_finance_ops_check",
+        minimum_role=FINANCE_OPS_CONTROL_ROOM_MIN_ROLE,
     ),
     "aethos.finance_ops.create_action_plan": BrokerTool(
         _create_finance_ops_action_plan,

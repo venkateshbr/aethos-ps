@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -20,6 +21,26 @@ from supabase import Client
 logger = logging.getLogger(__name__)
 _DENIED = "You do not have permission to perform this ERP operation, or it has been disabled."
 
+# Metadata-only snapshots (#594 posture): hashes cover the full payloads, but the
+# persisted snapshot is limited to these scalar keys plus a few derived counts.
+_INPUT_SUMMARY_KEYS = ("period", "period_start", "period_end", "limit", "minimum_days_overdue")
+_OUTPUT_SUMMARY_KEYS = (
+    "status",
+    "truncated",
+    "requires_review",
+    "created_review_tasks",
+    "review_tasks_created",
+    "suggestion_id",
+    "action_type",
+    "generated_statement_package",
+    "finance_ops_check",
+)
+_MAX_SUMMARY_STR = 64
+_MAX_SECTIONS = 20
+# Failure reasons that are genuine tool errors and may feed the circuit breaker.
+# Policy denials, role denials and unavailable operations are "skipped" and never do.
+_BREAKER_REASONS = frozenset({"operation_failed", "handler_exception"})
+
 
 @dataclass(frozen=True)
 class BrokerTool:
@@ -35,6 +56,34 @@ def _denied() -> HTTPException:
     return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_DENIED)
 
 
+def _scalar(value: Any) -> bool:
+    if isinstance(value, str):
+        return len(value) <= _MAX_SUMMARY_STR
+    return isinstance(value, bool | int | float)
+
+
+def summarize_input(arguments: Any) -> dict[str, Any]:
+    if not isinstance(arguments, dict):
+        return {}
+    return {k: arguments[k] for k in _INPUT_SUMMARY_KEYS if k in arguments and _scalar(arguments[k])}
+
+
+def summarize_output(result: Any) -> dict[str, Any]:
+    """Small allowlisted summary of a tool result; never the ERP rows themselves."""
+    if not isinstance(result, dict):
+        return {}
+    summary: dict[str, Any] = {
+        k: result[k] for k in _OUTPUT_SUMMARY_KEYS if k in result and _scalar(result[k])
+    }
+    findings = result.get("read_only_findings")
+    if isinstance(findings, dict):
+        summary["finding_sections"] = sorted(str(k) for k in findings)[:_MAX_SECTIONS]
+    actions = result.get("recommended_actions")
+    if isinstance(actions, list):
+        summary["recommended_action_count"] = len(actions)
+    return summary
+
+
 async def dispatch_broker_tool(
     db: Client,
     context: AtlasToolContext,
@@ -45,6 +94,7 @@ async def dispatch_broker_tool(
     source: Literal["tool_broker", "semantic_intent"] = "tool_broker",
 ) -> Any:
     ledger = AgentRunLedger(db, context.tenant_id)
+    started_at = time.perf_counter()
     run_id = await ledger.start_run(
         agent_name="nous_hermes_broker" if source == "tool_broker" else "copilot_agent",
         trigger_type=source,
@@ -52,6 +102,7 @@ async def dispatch_broker_tool(
     )
     outcome: ToolInvocationStatus = "failed"
     reason: str | None = None
+    result: Any = None
     try:
         if tool is None:
             outcome, reason = "skipped", "unavailable_operation"
@@ -105,24 +156,46 @@ async def dispatch_broker_tool(
         except PermissionError as exc:
             outcome, reason = "skipped", "domain_permission_denied"
             raise _denied() from exc
+        except HTTPException:
+            # Caller-attributable (validation, 4xx): audited as failed, never a breaker input.
+            reason = "handler_http_error"
+            raise
+        except Exception:
+            reason = "handler_exception"
+            raise
         if isinstance(result, dict) and result.get("policy_denied"):
             outcome, reason = "skipped", "downstream_policy_denied"
             raise _denied()
-        if not (isinstance(result, dict) and result.get("error")):
-            outcome = "succeeded"
-        else:
+        if isinstance(result, dict) and result.get("error"):
             reason = "operation_failed"
+        elif isinstance(result, dict) and result.get("requires_review"):
+            outcome, reason = "skipped", "review_routed"
+        else:
+            outcome = "succeeded"
         return result
     finally:
+        # One ledger writer: the policy tool name is the audited tool identity, so
+        # the live specs and the legacy Copilot loop see the same names.
+        feeds_breaker = tool is not None and outcome == "failed" and reason in _BREAKER_REASONS
         await ledger.record_tool_invocation(
             run_id,
-            tool_name=tool_name if tool is not None else "unavailable_operation",
+            agent_name=tool.agent_name if feeds_breaker and tool is not None else None,
+            action_type=(
+                action_type_for_tool(tool.agent_name, tool.policy_tool or tool_name)
+                if feeds_breaker and tool is not None
+                else None
+            ),
+            tool_name=(tool.policy_tool or tool_name) if tool is not None else "unavailable_operation",
             risk_class=tool.risk_class if tool is not None else "read_only",
-            input_payload=None,
-            output_payload=None,
+            input_payload=arguments if tool is not None else None,
+            output_payload=result,
             status=outcome,
+            duration_ms=int((time.perf_counter() - started_at) * 1000),
             error_message=reason,
+            input_snapshot=summarize_input(arguments),
+            output_snapshot=summarize_output(result),
         )
         await ledger.complete_run(
-            run_id, status="succeeded" if outcome == "succeeded" else "failed"
+            run_id,
+            status="succeeded" if outcome == "succeeded" or reason == "review_routed" else "failed",
         )

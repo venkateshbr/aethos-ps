@@ -653,15 +653,15 @@ test.describe('Copilot finance-ops live flows (#260 #261 #262 #264 #265 #266 #26
         });
         const match = rows.find((row) => {
           const output = row.output_snapshot ?? {};
-          const findings = output['read_only_findings'];
-          const actions = output['recommended_actions'];
+          // The broker ledger is metadata-only (#606): it stores a summary, not the
+          // findings themselves — section names and the recommended-action count.
+          const sections = output['finding_sections'];
           return row.status === 'succeeded'
             && row.input_snapshot?.['period'] === CLOSE_PERIOD
             && output['finance_ops_check'] === true
-            && findings !== null
-            && typeof findings === 'object'
-            && Object.keys(findings as Record<string, unknown>).length >= 3
-            && Array.isArray(actions);
+            && Array.isArray(sections)
+            && sections.length >= 3
+            && typeof output['recommended_action_count'] === 'number';
         });
         return match?.id ?? '';
       }, {
