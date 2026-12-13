@@ -15,6 +15,7 @@ from app.core.rbac import UserRole, role_meets_minimum
 from app.services.agent_run_ledger import AgentRunLedger, ToolInvocationStatus
 from app.services.agent_tool_policy import AgentToolPolicy
 from app.services.atlas_context import AtlasToolContext
+from app.services.atlas_write_authz import AtlasWriteDenied, require_atlas_write_role
 from app.services.security_service import SecurityService
 from supabase import Client
 
@@ -107,6 +108,16 @@ async def dispatch_broker_tool(
         if tool is None:
             outcome, reason = "skipped", "unavailable_operation"
             raise HTTPException(status_code=404, detail="Nous tool is not available")
+
+        if tool.risk_class != "read_only":
+            # One authorization model (#606, #529): every non-read-only BrokerTool
+            # needs at least `member`, read from the authoritative membership row.
+            # Fails closed (missing/unknown role, lookup error) before policy/handler.
+            try:
+                await require_atlas_write_role(db, context.tenant_id, context.user_id)
+            except AtlasWriteDenied as exc:
+                outcome, reason = "skipped", "write_role_denied"
+                raise _denied() from exc
 
         policy_tool = tool.policy_tool or tool_name
         try:

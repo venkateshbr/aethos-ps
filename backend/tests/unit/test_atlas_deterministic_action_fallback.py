@@ -7,7 +7,8 @@ import pytest
 
 from app.api.v1.endpoints import atlas_tools
 from app.core.auth import CurrentUser
-from app.services import atlas_deterministic_responses
+from app.core.rbac import UserRole
+from app.services import atlas_deterministic_responses, atlas_write_authz
 from app.services.atlas_deterministic_responses import (
     _time_log_arguments,
     render_semantic_atlas_response,
@@ -15,6 +16,19 @@ from app.services.atlas_deterministic_responses import (
 from app.services.collections_response_format import format_collections_reminder_result
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _write_capable_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise write-capable callers.
+
+    Viewer/auditor refusal is covered in test_atlas_write_authz.py.
+    """
+
+    async def _owner(*_a: object, **_k: object) -> UserRole:
+        return UserRole.owner
+
+    monkeypatch.setattr(atlas_write_authz, "resolve_tenant_role", _owner)
 
 
 @pytest.mark.asyncio

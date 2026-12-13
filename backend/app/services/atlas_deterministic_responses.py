@@ -24,6 +24,7 @@ from app.services.agent_run_ledger import AgentRunLedger
 from app.services.atlas_context import AtlasToolContext
 from app.services.atlas_read_packs import AtlasReadPackService
 from app.services.atlas_semantic_intent_router import AtlasIntentRoute, AtlasSemanticIntentRouter
+from app.services.atlas_write_authz import AtlasWriteDenied, require_atlas_write_role
 from app.services.o2c_read_service import O2CReadService
 from app.services.p2p_read_service import P2PReadService
 from app.services.r2r_read_service import R2RReadService, normalise_period
@@ -57,6 +58,11 @@ _DETERMINISTICALLY_MATERIALIZED_ACTIONS = {
     "manual_journal",
     "time_log",
 }
+
+def _is_write_route(route: AtlasIntentRoute) -> bool:
+    """True when the intent can create a draft / Inbox artifact (fail closed)."""
+    return route.action_required or route.action_mode in {"prepare", "controlled_action"}
+
 
 @dataclass(frozen=True)
 class SemanticAtlasResponse:
@@ -138,6 +144,20 @@ class _DeterministicAtlasResponder:
         route = AtlasSemanticIntentRouter().classify(message)
         if route is None or route.confidence < min_confidence:
             return None
+        if _is_write_route(route):
+            # Fail closed (#606): authorise BEFORE any handler, fall-through to
+            # the Hermes runtime, or Inbox/draft side effect. A viewer/auditor
+            # (or unknown role / lookup failure) gets a refusal, never a draft.
+            try:
+                await require_atlas_write_role(
+                    self.db, self.tenant_id, self.current_user.user_id
+                )
+            except AtlasWriteDenied as denied:
+                return SemanticAtlasResponse(
+                    text=denied.refusal_text,
+                    route=route,
+                    tool_name=None,
+                )
         if route.intent == "collections" and route.action_mode in {
             "prepare",
             "controlled_action",
