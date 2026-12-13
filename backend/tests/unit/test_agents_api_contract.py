@@ -1576,6 +1576,30 @@ def test_finance_ops_control_room_returns_sanitized_manager_view() -> None:
     assert body["operational_health"]["status"] in {"ok", "degraded"}
 
 
+def test_finance_ops_control_room_endpoint_still_refuses_approver() -> None:
+    # #606 V: approvers may run the Copilot finance check tool, but the Control
+    # Room page/API floor is unchanged (manager).
+    app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        user_id="approver-1",
+        email="approver@example.com",
+        role="approver",
+    )
+    app.dependency_overrides[get_tenant_id] = lambda: TENANT_ID
+    app.dependency_overrides[get_user_rls_client] = lambda: _ForbiddenDb()
+    app.dependency_overrides[get_service_role_client] = lambda: _ControlRoomDb()
+
+    try:
+        with TestClient(app) as client:
+            response = client.get(
+                "/api/v1/agents/finance-ops/control-room?workflow_limit=10&task_limit=10"
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 403, response.text
+    assert "requires manager or higher" in response.text
+
+
 def test_approval_controls_read_pack_returns_role_aware_manager_view() -> None:
     db = _ApprovalControlsDb()
     app.dependency_overrides[get_current_user] = lambda: CurrentUser(

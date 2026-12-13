@@ -329,3 +329,39 @@ def test_collections_totals_use_single_contract() -> None:
     assert totals["draft_invoice_count"] == 1
     assert totals["overdue_balance_by_currency"] == totals["balances_by_currency"]
     assert "ar_contract" in totals
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["approver", "viewer"])
+async def test_finance_ops_check_router_hands_off_to_broker_tool_for_every_role(
+    role: str,
+) -> None:
+    """#606 V: the router never answers "finance ops check" itself or refuses it.
+
+    It hands off to the Hermes runtime, which can only reach the data through
+    the ``aethos.finance_ops.run_check`` BrokerTool. That tool's own floor
+    (approver+) is the single authorization point, so approvers get the answer
+    there and viewer/auditor/employee are refused there (ledger row: skipped).
+    """
+
+    class _RoleQuery(_MemberQuery):
+        def execute(self) -> SimpleNamespace:
+            return SimpleNamespace(data=[{"role": role}])
+
+    class _RoleDb:
+        def table(self, _name: str) -> _RoleQuery:
+            return _RoleQuery()
+
+    prompt = (
+        "Run the finance ops check across billing, payments, collections and close for June 2026"
+    )
+    route = AtlasSemanticIntentRouter().classify(prompt)
+    assert route is not None and route.intent == "finance_ops_check"
+    assert "finance_ops_check" in responses._STATIC_TEMPLATE_INTENTS
+    reply = await _answer(prompt, db=_RoleDb())
+    if role == "approver":
+        assert reply is None  # >= member write floor: handed off, never refused here
+    else:
+        # Never the static "Finance Ops check for ..." template: either a hand-off
+        # (None) or the #614 write-gate refusal; the broker tool floor still applies.
+        assert reply is None or "Finance Ops check for" not in reply.text

@@ -211,6 +211,9 @@ _FINANCE_OPS_SCHEDULE_DEFAULTS: dict[str, Any] = {
     "escalation_enabled": True,
 }
 FINANCE_OPS_CONTROL_ROOM_MIN_ROLE = UserRole.manager
+# Own floor for the Copilot/Hermes `aethos.finance_ops.run_check` tool (#606 V).
+# Deliberately separate: changing it must never move the Control Room API floor.
+FINANCE_OPS_RUN_CHECK_MIN_ROLE = UserRole.approver
 _FINANCE_OPS_WORKFLOW_NAME = "scheduled_finance_ops_manager"
 _FINANCE_OPS_ACTION_PLAN_KIND = "copilot_create_finance_ops_action_plan"
 _FINANCE_OPS_ACTION_ITEM_KIND = "finance_ops_action_item"
