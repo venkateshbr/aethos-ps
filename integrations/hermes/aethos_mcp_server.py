@@ -181,7 +181,11 @@ async def aethos_delivery_resource_read_pack(
     period: str | None = None,
     limit: int = 100,
 ) -> dict[str, Any]:
-    """Read employee delivery, time approval, expense, utilization, and WIP state."""
+    """Read employee delivery, time approval, expense, utilization, and WIP state.
+
+    ``period`` must be ``YYYY-MM`` or ``Month YYYY`` (for example ``2026-06``); the year is
+    required, so a bare ``June`` is rejected as invalid input.
+    """
     arguments = _optional_args(
         {
             "employee_name": employee_name,
@@ -567,6 +571,16 @@ async def _execute(
                 "policy_denied": True,
                 "error": "You do not have permission to perform this ERP operation, or it has been disabled.",
             }
+        if exc.response.status_code == 422:
+            # Validation, not authorization: keep the broker's field message so the model
+            # corrects the argument instead of reporting a permission boundary (#606 P093).
+            return {
+                "invalid_input": True,
+                "error": (
+                    f"Invalid input for {tool_name}: {_validation_detail(exc.response)}. "
+                    "This is not a permission or policy refusal; correct the argument and retry."
+                ),
+            }
         raise RuntimeError(
             f"Aethos tool broker rejected {tool_name} with HTTP {exc.response.status_code}"
         ) from exc
@@ -579,6 +593,17 @@ async def _execute(
 
 def _optional_args(arguments: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in arguments.items() if value is not None}
+
+
+def _validation_detail(response: httpx.Response) -> str:
+    """Short broker validation message; the broker emits only field-level text, no data."""
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, str) and detail.strip():
+        return detail.strip()[:200]
+    return "the broker rejected one of the arguments"
 
 
 if __name__ == "__main__":
