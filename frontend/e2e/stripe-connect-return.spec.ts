@@ -18,8 +18,9 @@ test.describe('Stripe Connect OAuth return route (#403)', () => {
 
     // The callback component renders its own error state for missing code/state.
     await expect(
-      page.getByText(/couldn't complete stripe setup|missing authorization details/i),
+      page.getByRole('heading', { name: /couldn't complete stripe setup/i }),
     ).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('alert')).toContainText(/missing authorization details/i);
 
     // It is the callback page (has a Back-to-Settings link), NOT the landing page.
     await expect(page.getByRole('link', { name: /back to settings/i })).toBeVisible();
