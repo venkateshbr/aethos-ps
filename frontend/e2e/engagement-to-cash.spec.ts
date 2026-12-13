@@ -1397,7 +1397,8 @@ test.describe('engagement-to-cash — §3 Unhappy Paths', () => {
     auth = getAuthFromStorage();
     test.skip(!auth, 'no auth token after UI session refresh');
 
-    const period = '2098-07';
+    // #379 AC1 / #606: only an ended calendar period can be locked, so lock a past one.
+    const period = '2020-07';
     const entryDate = `${period}-15`;
     const headers = apiHeaders(auth!);
     const accountsResp = await request.get(`${API}/api/v1/accounts`, {
@@ -1490,6 +1491,30 @@ test.describe('engagement-to-cash — §3 Unhappy Paths', () => {
       await expect(alert).toContainText(period, { timeout: 15_000 });
     } finally {
       await request.delete(`${API}/api/v1/accounting/periods/${period}/lock`, {
+        headers,
+        timeout: API_REQUEST_TIMEOUT,
+      }).catch(() => null);
+    }
+  });
+
+  test('§3.11b locking a not-yet-ended (future) period is rejected with 422', async ({ request }) => {
+    test.setTimeout(120_000);
+    const auth = getAuthFromStorage();
+    test.skip(!auth, 'no auth token');
+    const headers = apiHeaders(auth!);
+    const futurePeriod = '2098-07';
+
+    const resp = await request.post(`${API}/api/v1/accounting/periods/${futurePeriod}/lock`, {
+      headers,
+      timeout: API_REQUEST_TIMEOUT,
+    });
+    try {
+      expect(resp.status()).toBe(422);
+      const body = await resp.json();
+      expect(String(body.detail)).toContain('has not ended');
+      expect(String(body.detail)).toContain(futurePeriod);
+    } finally {
+      await request.delete(`${API}/api/v1/accounting/periods/${futurePeriod}/lock`, {
         headers,
         timeout: API_REQUEST_TIMEOUT,
       }).catch(() => null);

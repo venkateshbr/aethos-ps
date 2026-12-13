@@ -735,7 +735,9 @@ async function installAiFinanceMocks(page: Page, state: MockState): Promise<void
     }
 
     if (path === '/api/v1/accounting/journal-entries' && method === 'GET') {
-      await route.fulfill({ json: { items: [], total: 0 } });
+      // The real endpoint returns a flat list (response_model=list[JournalEntryListItem]);
+      // bill detail (#402) iterates it directly, so an `{items,total}` envelope breaks the page.
+      await route.fulfill({ json: [] });
       return;
     }
     if (path === `/api/v1/accounting/periods/${CLOSE_PERIOD}/close-tasks` && method === 'GET') {
