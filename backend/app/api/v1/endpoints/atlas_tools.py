@@ -11,6 +11,7 @@ import calendar
 import datetime
 import hmac
 import re
+import time
 from collections.abc import Awaitable, Callable
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -22,11 +23,14 @@ from pydantic import BaseModel, Field
 from app.agents.base import AgentDeps
 from app.agents.copilot.graph import CopilotAgent, CopilotDeps
 from app.agents.suggestion_writer import write_agent_suggestion
+from app.agents.tool_registry import action_type_for_tool, risk_class_for_tool
 from app.core.config import settings
 from app.core.db import get_service_role_client
+from app.core.logging import trace_id_var
 from app.domain.fx import FxRateNotFoundError, get_fx_rate_record
 from app.domain.money import serialise_money
 from app.models.engagements import EngagementResponse
+from app.services.agent_run_ledger import AgentRunLedger
 from app.services.agents_service import AgentsService
 from app.services.approval_policy import ApprovalPolicyMatrix
 from app.services.approval_policy_settings_service import ApprovalPolicySettingsService
@@ -371,14 +375,9 @@ async def _create_finance_ops_action_plan(
     if period is not None:
         tool_input["period"] = period
 
-    agent = CopilotAgent(
-        deps=CopilotDeps(
-            tenant_id=context.tenant_id,
-            user_id=context.user_id,
-            db_client=db,
-        )
-    )
-    result = await agent._execute_tool_with_policy(
+    result = await _run_copilot_policy_tool(
+        db,
+        context,
         "create_finance_ops_action_plan",
         tool_input,
     )
@@ -957,7 +956,77 @@ async def _run_copilot_policy_tool(
             db_client=db,
         )
     )
-    return await agent._execute_tool_with_policy(tool_name, tool_input)
+    # Hermes broker calls bypass CopilotAgent._run_agentic_loop, which is the
+    # only other writer of agent_runs / agent_tool_invocations. Record the
+    # invocation here so the audit ledger covers the Hermes path too (#606).
+    ledger = AgentRunLedger(db, context.tenant_id)
+    run_id = await ledger.start_run(
+        agent_name="copilot_agent",
+        trigger_type="hermes_broker",
+        user_id=str(context.user_id),
+        input_payload={"tool_name": tool_name, "arguments": tool_input},
+        trace_id=trace_id_var.get("") or None,
+    )
+    started_at = time.perf_counter()
+    try:
+        result = await agent._execute_tool_with_policy(tool_name, tool_input)
+    except Exception as exc:
+        await ledger.record_tool_invocation(
+            run_id,
+            agent_name="copilot_agent",
+            action_type=action_type_for_tool("copilot_agent", tool_name),
+            tool_name=tool_name,
+            risk_class=risk_class_for_tool("copilot_agent", tool_name),
+            input_payload=tool_input,
+            output_payload=None,
+            status="failed",
+            duration_ms=int((time.perf_counter() - started_at) * 1000),
+            error_message=type(exc).__name__,
+        )
+        await ledger.complete_run(run_id, status="failed", error_message=type(exc).__name__)
+        raise
+    error_message = (
+        str(result.get("error")) if isinstance(result, dict) and result.get("error") else None
+    )
+    if error_message:
+        invocation_status = "failed"
+    elif isinstance(result, dict) and result.get("requires_review"):
+        invocation_status = "skipped"
+    else:
+        invocation_status = "succeeded"
+    await ledger.record_tool_invocation(
+        run_id,
+        agent_name="copilot_agent",
+        action_type=action_type_for_tool("copilot_agent", tool_name),
+        tool_name=tool_name,
+        risk_class=risk_class_for_tool("copilot_agent", tool_name),
+        input_payload=tool_input,
+        output_payload=result,
+        status=invocation_status,
+        duration_ms=int((time.perf_counter() - started_at) * 1000),
+        error_message=error_message,
+    )
+    await ledger.complete_run(
+        run_id,
+        status="failed" if error_message else "succeeded",
+        output_payload=result,
+        error_message=error_message,
+    )
+    return result
+
+
+async def _run_finance_ops_check(
+    db: Client,
+    context: AtlasToolContext,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    tool_input: dict[str, Any] = {
+        "limit": _int_arg(arguments.get("limit"), default=10, minimum=1, maximum=25)
+    }
+    period = _optional_period(arguments.get("period"))
+    if period is not None:
+        tool_input["period"] = period
+    return await _run_copilot_policy_tool(db, context, "run_finance_ops_check", tool_input)
 
 
 def _period_end_date(period: str) -> str:
@@ -1346,6 +1415,7 @@ _TOOL_DISPATCH: dict[str, _ToolHandler] = {
     "aethos.operational_health.read_pack": _operational_health_read_pack,
     "aethos.configuration_telemetry.read_pack": _configuration_telemetry_read_pack,
     "aethos.approval_controls.read_pack": _approval_controls_read_pack,
+    "aethos.finance_ops.run_check": _run_finance_ops_check,
     "aethos.finance_ops.create_action_plan": _create_finance_ops_action_plan,
     "aethos.o2c.draft_invoice": _draft_invoice,
     "aethos.o2c.collections_read_pack": _o2c_collections_read_pack,
