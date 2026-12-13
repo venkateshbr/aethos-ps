@@ -38,7 +38,7 @@ async def test_semantic_responder_falls_through_for_unmaterialized_actions() -> 
 
 
 @pytest.mark.asyncio
-async def test_demo_guide_capped_tax_engagement_is_handled_deterministically() -> None:
+async def test_demo_guide_capped_tax_engagement_hands_off_to_hermes() -> None:
     response = await render_semantic_atlas_response(
         db=object(),  # type: ignore[arg-type]
         tenant_id="11111111-1111-1111-1111-111111111111",
@@ -54,15 +54,8 @@ async def test_demo_guide_capped_tax_engagement_is_handled_deterministically() -
         ),
     )
 
-    assert response is not None
-    assert response.route.intent == "capped_tax_engagement"
-    assert "Nexus" in response.text
-    assert "Corporation Tax Return FY2025" in response.text
-    assert "18,500" in response.text
-    assert "22,000" in response.text
-    assert "Inbox" in response.text
-    assert "approval" in response.text
-    assert "I do not have" not in response.text
+    # #606 L: the fixture claimed an engagement draft that was never created.
+    assert response is None
 
 
 def test_collections_cooldown_message_preserves_customer_and_inbox_approval_signals() -> None:

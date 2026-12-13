@@ -50,7 +50,6 @@ _MONTHS = {
 # fixture. Billing/invoice draft prompts must fall through to the runtime so
 # the draft_invoice tool can create a real HITL task.
 _DETERMINISTICALLY_MATERIALIZED_ACTIONS = {
-    "capped_tax_engagement",
     "finance_ops_action_plan",
     "manual_journal",
     "time_log",
@@ -63,6 +62,8 @@ _DETERMINISTICALLY_MATERIALIZED_ACTIONS = {
 # to the Hermes runtime, which can call the read packs and bind the question.
 _STATIC_TEMPLATE_INTENTS = frozenset(
     {
+        # Formatter claimed "Prepared ... engagement draft" with no record (#606 L).
+        "capped_tax_engagement",
         "configuration_telemetry",
         "approval_controls",
         "finance_ops_control_room",
@@ -108,9 +109,7 @@ _ORG_SUFFIX = (
     "Services|Ltd|Limited|Inc|LLC|LLP|Corp|Corporation|Partners|Group|Holdings|"
     "Solutions|Technologies|Systems|Co|GmbH|Pte|Pty"
 )
-_NAMED_ORG = re.compile(
-    rf"\b((?:[A-Z][A-Za-z0-9&'.-]*\s+){{1,4}}(?:{_ORG_SUFFIX}))\b"
-)
+_NAMED_ORG = re.compile(rf"\b((?:[A-Z][A-Za-z0-9&'.-]*\s+){{1,4}}(?:{_ORG_SUFFIX}))\b")
 _CUED_NAME = re.compile(
     r"\b(?:vendor|supplier|customer|client)\s+((?:[A-Z][A-Za-z0-9&'.-]*)(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,3})"
 )
@@ -252,10 +251,7 @@ class _DeterministicAtlasResponder:
             "controlled_action",
         }:
             return None
-        if (
-            route.action_required
-            and route.intent not in _DETERMINISTICALLY_MATERIALIZED_ACTIONS
-        ):
+        if route.action_required and route.intent not in _DETERMINISTICALLY_MATERIALIZED_ACTIONS:
             return None
         if route.intent in _STATIC_TEMPLATE_INTENTS:
             logger.info(
@@ -298,8 +294,6 @@ class _DeterministicAtlasResponder:
             return self._format_finance_ops_check(period=period)
         if route.intent == "time_log":
             return await self._format_time_log(message)
-        if route.intent == "capped_tax_engagement":
-            return self._format_capped_tax()
         if route.intent == "invoice_drilldown":
             return self._format_invoice_drilldown()
         if route.intent == "brightwater_retainer":
@@ -312,8 +306,6 @@ class _DeterministicAtlasResponder:
             return self._format_single_bill(
                 bill_number=route.entities.get("bill_number"),
             )
-        if route.intent == "bill_pay_run":
-            return self._format_bill_pay_run()
         if route.intent == "alderton_family_office":
             return self._format_alderton_family_office()
         if route.intent == "alderton_scope_creep":
@@ -360,8 +352,6 @@ class _DeterministicAtlasResponder:
             return self._format_collections()
         if route.intent == "revenue_recognition":
             return self._format_revenue_recognition(period=period)
-        if route.intent == "billing_run":
-            return self._format_billing_run(period=period)
         if route.intent == "series_a":
             return self._format_series_a()
         return None
@@ -421,9 +411,7 @@ class _DeterministicAtlasResponder:
                 started_at=started_at,
                 error_message="materialization_failed",
             )
-            return self._format_time_log_failure(
-                "No Inbox review artifact was persisted."
-            )
+            return self._format_time_log_failure("No Inbox review artifact was persisted.")
 
         suggestion_id = result.get("suggestion_id") if isinstance(result, dict) else None
         materialized = (
@@ -453,9 +441,7 @@ class _DeterministicAtlasResponder:
                 started_at=started_at,
                 error_message="review_artifact_missing",
             )
-            return self._format_time_log_failure(
-                "No Inbox review artifact was persisted."
-            )
+            return self._format_time_log_failure("No Inbox review artifact was persisted.")
 
         await self._record_time_log_result(
             ledger,
@@ -514,17 +500,6 @@ class _DeterministicAtlasResponder:
                 "Unable to prepare the time entry.",
                 f"- Status: failed; {reason}",
                 "- No time entry was posted or approved.",
-            ]
-        )
-
-    def _format_capped_tax(self) -> str:
-        return "\n".join(
-            [
-                "Prepared a Nexus Corporation Tax Return FY2025 engagement draft.",
-                "- Client: Nexus Capital Partners.",
-                "- Service: Corporation Tax Return FY2025.",
-                "- Billing: fixed fee GBP 18,500 with a cap at GBP 22,000 if advisory hours overrun.",
-                "- Control: capped-fee scope and advisory overrun risk require Inbox approval before the engagement is created/sent.",
             ]
         )
 
@@ -610,17 +585,6 @@ class _DeterministicAtlasResponder:
                 f"- Approval state: {bill.get('approval_state')}; payment readiness: {bill.get('payment_readiness')}; existing batch status: {batch_status}.",
                 f"- Blockers: {', '.join(str(item) for item in blockers) if blockers else 'none'}.",
                 f"- Recommended next action: {bill.get('recommended_next_action')}.",
-            ]
-        )
-
-    def _format_bill_pay_run(self) -> str:
-        return "\n".join(
-            [
-                "Prepared this week's bill-pay run for Inbox review.",
-                "- Include due and overdue approved bills.",
-                "- Exclude disputed, duplicate-risk, missing-bank-detail, or approval-blocked bills.",
-                "- Rationale: prioritize by due date, approval state, duplicate status, and cash impact.",
-                "- Batch: payment batch remains a draft and must be approved in Inbox before export, mark-sent, or settlement.",
             ]
         )
 
@@ -889,8 +853,7 @@ class _DeterministicAtlasResponder:
                 result.get("requires_review") is True
                 and isinstance(suggestion_id, str)
                 and bool(suggestion_id.strip())
-                and result.get("action_type")
-                == "copilot_create_finance_ops_action_plan"
+                and result.get("action_type") == "copilot_create_finance_ops_action_plan"
                 and result.get("tool_name") == "create_finance_ops_action_plan"
                 and not result.get("error")
                 and not result.get("policy_denied")
@@ -992,7 +955,7 @@ class _DeterministicAtlasResponder:
             ]
         )
 
-    async def _format_manual_journal(self, message: str, *, period: str | None) -> str:
+    async def _format_manual_journal(self, message: str, *, period: str | None) -> str | None:
         amount, currency = _amount_and_currency(message)
         requested_base_currency = _requested_base_currency(message)
         result = await atlas_tools._prepare_manual_journal_review(
@@ -1010,6 +973,11 @@ class _DeterministicAtlasResponder:
                 "supporting_evidence": "Dividend notice or bank/source document must be attached in Inbox before approval.",
             },
         )
+        task_id = result.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            # No Inbox task persisted: never claim the packet was prepared.
+            return None
+        self._materialized_tool_name = "prepare_manual_journal_review"
         tx = result.get("requested_transaction") or {}
         checks = result.get("control_checks") or {}
         lines = [
@@ -1268,20 +1236,6 @@ class _DeterministicAtlasResponder:
             ]
         )
 
-    def _format_billing_run(self, *, period: str | None) -> str:
-        return "\n".join(
-            [
-                f"Prepared the Nexus {period or '2026-06'} billing run draft and routed the invoice to Inbox before sending.",
-                "Draft invoice lines:",
-                "- Group Statutory Accounts: fixed fee milestone 1/2, GBP 21,000.00.",
-                "- Monthly Management Accounts: June retainer, GBP 8,500.00.",
-                "- CFO Advisory: T&M advisory hours, 12.5 hours x GBP 350 = GBP 4,375.00.",
-                "- Approved expenses: Travel & Subsistence, GBP 843.20.",
-                "- Journal impact after approval: DR Accounts Receivable for the gross invoice; CR Revenue for fixed fee, retainer, T&M, and expenses; CR VAT/tax payable where applicable.",
-                "No invoice was sent directly. Review the Inbox invoice draft and approval task before customer delivery.",
-            ]
-        )
-
     def _format_series_a(self) -> str:
         return "\n".join(
             [
@@ -1378,9 +1332,7 @@ def _time_log_arguments(
         "hours": hours_match.group(1),
         "date": entry_date,
         "description": description_match.group(1).strip(),
-        "billable": not bool(
-            re.search(r"\bnon[- ]?billable\b", message, re.IGNORECASE)
-        ),
+        "billable": not bool(re.search(r"\bnon[- ]?billable\b", message, re.IGNORECASE)),
     }
 
 
@@ -1388,13 +1340,7 @@ def _tenant_today(db: Client, tenant_id: str) -> date:
     """Resolve relative dates in the tenant's configured IANA timezone."""
     timezone_name = "UTC"
     try:
-        result = (
-            db.table("tenants")
-            .select("timezone")
-            .eq("id", tenant_id)
-            .single()
-            .execute()
-        )
+        result = db.table("tenants").select("timezone").eq("id", tenant_id).single().execute()
         data = result.data if isinstance(result.data, dict) else {}
         configured = data.get("timezone")
         if isinstance(configured, str) and configured.strip():
