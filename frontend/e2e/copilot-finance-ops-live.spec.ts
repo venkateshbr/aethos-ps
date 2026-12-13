@@ -498,12 +498,14 @@ async function listOpenTasks(
   config: SupabaseAdminConfig,
   tenantId: string,
   kind: string,
+  createdAtGte?: string,
 ): Promise<HitlTaskRow[]> {
   return await restSelect<HitlTaskRow>(request, config, 'hitl_tasks', {
     select: 'id,title,kind,payload,agent_suggestion_id,created_at',
     tenant_id: `eq.${tenantId}`,
     kind: `eq.${kind}`,
     status: 'eq.open',
+    ...(createdAtGte ? { created_at: `gte.${createdAtGte}` } : {}),
     order: 'created_at.desc',
     limit: '50',
   });
@@ -704,6 +706,9 @@ test.describe('Copilot finance-ops live flows (#260 #261 #262 #264 #265 #266 #26
           config!,
           auth!.tenantId,
           'copilot_create_finance_ops_action_plan',
+          // Only a plan created by this run's prompt; an older open plan from a
+          // previous run matched first and made the test navigate away mid-stream.
+          startedAt,
         );
         const match = tasks.find((candidate) => {
           const payload = payloadObject(candidate);
