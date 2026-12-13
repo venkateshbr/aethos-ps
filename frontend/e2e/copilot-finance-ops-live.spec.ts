@@ -1145,7 +1145,11 @@ test.describe('Copilot finance-ops live flows (#260 #261 #262 #264 #265 #266 #26
         });
         const match = rows.find((row) =>
           row.status === 'succeeded'
-          && row.input_snapshot?.['period_start'] === CLOSE_PERIOD
+          // The broker ledger stores the caller's raw `period_start` (metadata-only
+          // snapshot, #594); it does not normalise it. The tool accepts both
+          // YYYY-MM and YYYY-MM-DD for the same period, and the model may send
+          // either, so accept both forms of CLOSE_PERIOD (#606, #261).
+          && [CLOSE_PERIOD, `${CLOSE_PERIOD}-01`].includes(String(row.input_snapshot?.['period_start']))
           && row.output_snapshot?.['generated_statement_package'] === true
         );
         return match?.id ?? '';
