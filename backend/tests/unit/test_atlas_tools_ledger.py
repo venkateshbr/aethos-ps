@@ -7,7 +7,9 @@ recording fake DB (no network). The handler is the only mocked layer.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -16,10 +18,14 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.endpoints import atlas_tools
+from app.core.rbac import UserRole
 from app.services import atlas_write_authz
 from app.services.agent_circuit_breaker import AgentCircuitBreaker
 from app.services.agent_run_ledger import AUDIT_LEDGER_WRITE_FAILED, AgentRunLedger
-from app.services.agents_service import FINANCE_OPS_CONTROL_ROOM_MIN_ROLE
+from app.services.agents_service import (
+    FINANCE_OPS_CONTROL_ROOM_MIN_ROLE,
+    FINANCE_OPS_RUN_CHECK_MIN_ROLE,
+)
 from app.services.atlas_context import AtlasToolContext
 from app.services.operational_telemetry import telemetry
 from app.services.security_service import SecurityService
@@ -122,7 +128,7 @@ def test_run_check_is_registered_as_read_only_broker_tool() -> None:
     tool = atlas_tools._TOOL_DISPATCH[RUN_CHECK]
     assert tool.risk_class == "read_only"
     assert tool.policy_tool == "run_finance_ops_check"
-    assert tool.minimum_role == FINANCE_OPS_CONTROL_ROOM_MIN_ROLE
+    assert tool.minimum_role == FINANCE_OPS_RUN_CHECK_MIN_ROLE
     assert set(tool.privileges) == set(atlas_tools._CONTROL_ROOM_READ) | {
         "reports.read",
         "invoices.read",
@@ -325,7 +331,58 @@ async def test_unserialisable_payload_is_guarded_not_raised(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("role", ["viewer", "employee"])
+@pytest.mark.parametrize("role", ["approver", "manager", "admin", "owner"])
+async def test_run_check_allowed_for_approver_and_above_with_one_succeeded_row(
+    monkeypatch: pytest.MonkeyPatch, broker: SimpleNamespace, role: str
+) -> None:
+    _grant(broker, RUN_CHECK, role=role)
+    handler = _set_handler(monkeypatch, RUN_CHECK, AsyncMock(return_value={"finance_ops_check": 1}))
+    db = _RecordingDb()
+
+    response = await _execute(db, RUN_CHECK)
+
+    assert response.result == {"finance_ops_check": 1}
+    handler.assert_awaited_once()
+    (row,) = db.tool_rows()
+    assert row["tool_name"] == "run_finance_ops_check"
+    assert row["status"] == "succeeded"
+    broker.breaker.assert_not_awaited()
+
+
+def test_run_check_has_its_own_floor_and_control_room_floor_is_unchanged() -> None:
+    assert FINANCE_OPS_RUN_CHECK_MIN_ROLE == UserRole.approver
+    assert FINANCE_OPS_CONTROL_ROOM_MIN_ROLE == UserRole.manager
+    assert atlas_tools._TOOL_DISPATCH[RUN_CHECK].minimum_role == UserRole.approver
+    control_room = atlas_tools._TOOL_DISPATCH["aethos.finance_ops.control_room"]
+    assert control_room.minimum_role == FINANCE_OPS_CONTROL_ROOM_MIN_ROLE
+    # Only this one tool moved: every other floored tool keeps its previous floor.
+    floors = {
+        name: tool.minimum_role
+        for name, tool in atlas_tools._TOOL_DISPATCH.items()
+        if tool.minimum_role is not None
+    }
+    assert floors == {
+        "aethos.finance_ops.control_room": UserRole.manager,
+        "aethos.operational_health.read_pack": UserRole.admin,
+        "aethos.configuration_telemetry.read_pack": UserRole.admin,
+        RUN_CHECK: UserRole.approver,
+    }
+
+
+def test_seeded_finance_approver_holds_every_privilege_run_check_requires() -> None:
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "supabase/migrations/0096_dynamics_style_security_catalog.sql"
+    )
+    pairs = set(re.findall(r"\('([a-z_]+)', '([a-z._]+)'\)", migration.read_text()))
+    duties = {duty for role, duty in pairs if role == "finance_approver"}
+    granted = {priv for duty, priv in pairs if duty in duties and "." in priv}
+    needed = set(atlas_tools._TOOL_DISPATCH[RUN_CHECK].privileges) | {"atlas.tools.read"}
+    assert needed <= granted, sorted(needed - granted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["viewer", "auditor", "employee"])
 async def test_run_check_denied_below_minimum_role_even_with_every_grant(
     monkeypatch: pytest.MonkeyPatch, broker: SimpleNamespace, role: str
 ) -> None:

@@ -26,7 +26,11 @@ from app.core.db import get_service_role_client
 from app.domain.fx import FxRateNotFoundError, get_fx_rate_record
 from app.domain.money import serialise_money
 from app.models.engagements import EngagementResponse
-from app.services.agents_service import FINANCE_OPS_CONTROL_ROOM_MIN_ROLE, AgentsService
+from app.services.agents_service import (
+    FINANCE_OPS_CONTROL_ROOM_MIN_ROLE,
+    FINANCE_OPS_RUN_CHECK_MIN_ROLE,
+    AgentsService,
+)
 from app.services.approval_policy import ApprovalPolicyMatrix
 from app.services.approval_policy_settings_service import ApprovalPolicySettingsService
 from app.services.atlas_broker import BrokerTool, dispatch_broker_tool
@@ -1434,7 +1438,7 @@ _TOOL_DISPATCH: dict[str, BrokerTool] = {
         "read_only",
         tuple(dict.fromkeys((*_CONTROL_ROOM_READ, "reports.read", "invoices.read", "bills.read"))),
         "run_finance_ops_check",
-        minimum_role=FINANCE_OPS_CONTROL_ROOM_MIN_ROLE,
+        minimum_role=FINANCE_OPS_RUN_CHECK_MIN_ROLE,
     ),
     "aethos.finance_ops.create_action_plan": BrokerTool(
         _create_finance_ops_action_plan,
