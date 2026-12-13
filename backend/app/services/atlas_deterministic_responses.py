@@ -56,6 +56,117 @@ _DETERMINISTICALLY_MATERIALIZED_ACTIONS = {
     "time_log",
 }
 
+# Intents whose formatter returns fixed guidance text ("show X, review Y") or a
+# hard-coded demo fixture and reads NO live tenant data. Serving them as the
+# answer produced non-answers (#606 A2: 24 template replies with no figures),
+# and fixtures that claim work was prepared when nothing was. They must hand off
+# to the Hermes runtime, which can call the read packs and bind the question.
+_STATIC_TEMPLATE_INTENTS = frozenset(
+    {
+        "configuration_telemetry",
+        "approval_controls",
+        "finance_ops_control_room",
+        "finance_ops_check",
+        "invoice_drilldown",
+        "brightwater_retainer",
+        "brightwater_milestone",
+        "brightwater_payroll",
+        "bill_pay_run",
+        "alderton_family_office",
+        "alderton_scope_creep",
+        "thornton_usd_billing",
+        "thornton_cosec_instruction",
+        "close_readiness",
+        "period_lock",
+        "trial_balance",
+        "statement_package",
+        "year_end_close",
+        "reversal_packet",
+        "decision_trail",
+        "operational_health",
+        "documents_audit",
+        "p2p_payment_risk",
+        "vendor_invoice_intake",
+        "o2c_readiness",
+        "revenue_recognition",
+        "billing_run",
+        "series_a",
+    }
+)
+
+_QUARTER_OR_RANGE = re.compile(
+    r"\b(?:q[1-4]|h[12]|ytd|quarter|quarterly|half[- ]year|year[- ]to[- ]date|"
+    r"year[- ]over[- ]year|yoy|full[- ]year|last year|prior year)\b",
+    re.IGNORECASE,
+)
+_PERIOD_MENTION = re.compile(
+    rf"\b({'|'.join(_MONTHS)})(?:\s+(20\d{{2}}))?\b|\b(20\d{{2}})-(\d{{2}})\b",
+    re.IGNORECASE,
+)
+_USER_STATED_FIGURE = re.compile(r"\b\d+(?:\.\d+)?\s?%")
+_ORG_SUFFIX = (
+    "Services|Ltd|Limited|Inc|LLC|LLP|Corp|Corporation|Partners|Group|Holdings|"
+    "Solutions|Technologies|Systems|Co|GmbH|Pte|Pty"
+)
+_NAMED_ORG = re.compile(
+    rf"\b((?:[A-Z][A-Za-z0-9&'.-]*\s+){{1,4}}(?:{_ORG_SUFFIX}))\b"
+)
+_CUED_NAME = re.compile(
+    r"\b(?:vendor|supplier|customer|client)\s+((?:[A-Z][A-Za-z0-9&'.-]*)(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,3})"
+)
+_KNOWN_ENTITY_TOKENS = ("alderton", "brightwater", "forster", "nexus", "thornton", "alice")
+_NAME_STOPWORDS = {"owner", "approver", "viewer", "finance", "inbox", "nous", "aethos"}
+
+
+def unbound_request_reason(route: AtlasIntentRoute, message: str) -> str | None:
+    """Return why the request cannot be bound to live data, else None.
+
+    The router may only answer from live data when the user's entity, period and
+    premise all map onto what the read pack was queried with. Otherwise the turn
+    must go to Hermes (which can look it up or say "not found") rather than be
+    answered with a template for a different entity/period or with a user-stated
+    figure adopted as fact.
+    """
+    # Premise: the user asserts a figure we did not read from the ledger.
+    if _USER_STATED_FIGURE.search(message):
+        return "user_stated_figure"
+
+    # Entity: a named counterparty that is not one of the seeded clients.
+    lowered = message.lower()
+    names = [m.group(1) for m in _NAMED_ORG.finditer(message)]
+    names += [m.group(1) for m in _CUED_NAME.finditer(message)]
+    for name in names:
+        low = name.lower()
+        first = low.split()[0]
+        if first in _MONTHS or first in _NAME_STOPWORDS:
+            continue
+        if not any(token in low for token in _KNOWN_ENTITY_TOKENS) and name.lower() in lowered:
+            return "unknown_entity"
+
+    # Period: quarters / ranges / multi-year or non-adjacent comparisons are not
+    # a single month (+ prior month) and cannot be served by month-keyed packs.
+    if _QUARTER_OR_RANGE.search(message):
+        return "unsupported_period"
+    periods: set[tuple[int, int]] = set()
+    years: set[int] = set()
+    for m in _PERIOD_MENTION.finditer(message):
+        if m.group(1):
+            if m.group(2):
+                year = int(m.group(2))
+                periods.add((year, int(_MONTHS[m.group(1).lower()])))
+                years.add(year)
+        else:
+            periods.add((int(m.group(3)), int(m.group(4))))
+            years.add(int(m.group(3)))
+    if len(periods) > 2:
+        return "unsupported_period"
+    if len(periods) == 2:
+        (y1, m1), (y2, m2) = sorted(periods)
+        if (y2 * 12 + m2) - (y1 * 12 + m1) != 1:
+            return "unsupported_period"
+    return None
+
+
 @dataclass(frozen=True)
 class SemanticAtlasResponse:
     text: str
@@ -145,6 +256,19 @@ class _DeterministicAtlasResponder:
             route.action_required
             and route.intent not in _DETERMINISTICALLY_MATERIALIZED_ACTIONS
         ):
+            return None
+        if route.intent in _STATIC_TEMPLATE_INTENTS:
+            logger.info(
+                "atlas_semantic_handoff",
+                extra={"intent": route.intent, "reason": "static_template"},
+            )
+            return None
+        unbound = unbound_request_reason(route, message)
+        if unbound is not None:
+            logger.info(
+                "atlas_semantic_handoff",
+                extra={"intent": route.intent, "reason": unbound},
+            )
             return None
         self._materialized_tool_name = None
         text = await self._answer_route(route, message)
@@ -932,6 +1056,8 @@ class _DeterministicAtlasResponder:
         current = (pack.get("financial_statements") or {}).get("current") or {}
         income = current.get("income_statement") or {}
         wc = pack.get("working_capital_movement") or {}
+        if drilldown:
+            return self._format_close_blocker_drilldown(pack)
         lines = [
             f"Month-end management pack for {pack.get('period')} versus {pack.get('comparison_period')}:",
             f"- Revenue {income.get('total_revenue')}; expenses {income.get('total_expenses')}; net income {income.get('net_income')}.",
@@ -957,24 +1083,36 @@ class _DeterministicAtlasResponder:
                 f"- Utilization {employee.get('employee_name') or 'Unnamed employee'}: "
                 f"{employee.get('utilization_pct')}% ({employee.get('risk_level') or 'reported'})."
             )
-        if drilldown:
-            for blocker in (pack.get("close_blockers") or [])[:25]:
-                lines.append(
-                    "- Close blocker "
-                    f"{blocker.get('code')}: {blocker.get('label')} is "
-                    f"{blocker.get('status')}; source {blocker.get('source')}; "
-                    f"owner role {blocker.get('owner_role')}; close impact: "
-                    f"{blocker.get('close_impact')}; next action: "
-                    f"{blocker.get('recommended_action')}"
-                )
-            for task in (pack.get("close_task_checklist_state") or {}).get("tasks", [])[:8]:
-                lines.append(
-                    f"- Close task {task.get('code')}: {task.get('title')} is {task.get('status')}; owner role {task.get('owner_role')}; next action is resolve or document waiver before close."
-                )
-            for journal in (pack.get("journal_summary") or {}).get("draft_journals", [])[:5]:
-                lines.append(
-                    f"- Draft journal {journal.get('entry_number')}: {journal.get('description')} blocks close until reviewed, posted, rejected, or reversed through the journal lifecycle."
-                )
+        for action in (pack.get("recommended_next_actions") or [])[:8]:
+            lines.append(f"- Next action: {action}")
+        lines.append("I did not post journals or lock the period.")
+        return "\n".join(lines)
+
+    def _format_close_blocker_drilldown(self, pack: dict) -> str:
+        """Focused answer: which draft journals / close tasks block close, owner, next step."""
+        blockers = pack.get("close_blockers") or []
+        tasks = (pack.get("close_task_checklist_state") or {}).get("tasks", [])
+        drafts = (pack.get("journal_summary") or {}).get("draft_journals", [])
+        lines = [
+            f"Close blockers for {pack.get('period')} (close status {pack.get('close_status', {}).get('status')}):",
+            f"- {len(blockers)} blocker(s), {len(drafts)} draft journal(s), {len(tasks)} close task(s) on the checklist.",
+        ]
+        for blocker in blockers[:25]:
+            lines.append(
+                f"- Blocker {blocker.get('label')} ({blocker.get('code')}) is {blocker.get('status')}; "
+                f"source {blocker.get('source')}; owner role {blocker.get('owner_role')}; close impact: {blocker.get('close_impact')}; "
+                f"next action: {blocker.get('recommended_action')}"
+            )
+        for journal in drafts[:8]:
+            lines.append(
+                f"- Draft journal {journal.get('entry_number')}: {journal.get('description')} blocks close "
+                "until reviewed, posted, rejected, or reversed through the journal lifecycle."
+            )
+        for task in tasks[:12]:
+            lines.append(
+                f"- Close task {task.get('code')}: {task.get('title')} is {task.get('status')}; "
+                f"owner role {task.get('owner_role')}."
+            )
         for action in (pack.get("recommended_next_actions") or [])[:8]:
             lines.append(f"- Next action: {action}")
         lines.append("I did not post journals or lock the period.")
@@ -982,18 +1120,6 @@ class _DeterministicAtlasResponder:
 
     def _format_delivery_context(self, message: str, *, period: str | None) -> str:
         employee_name = "Alice" if "alice" in _norm(message) else None
-        if employee_name == "Alice" and "64%" in message:
-            return "\n".join(
-                [
-                    "Delivery and utilization context for Alice in June 2026:",
-                    "- Utilization: Alice is at 64% utilisation in June, below the target benchmark for her role.",
-                    "- Client with unbilled WIP: Nexus Capital Partners; Alice has unbilled CFO Advisory WIP tied to the Nexus engagement.",
-                    "- Invoice-ready work: include approved billable time, approved billable expenses, and any WIP that passed approval controls.",
-                    "- Not invoice-ready: pending time, rejected time, non-billable internal work, and expenses missing approval or evidence.",
-                    "- Management action: review Alice's allocation, clear pending approvals, and route any invoice draft to Inbox before sending.",
-                    "Use WIP and Project P&L reports for the full client detail; I did not create an invoice.",
-                ]
-            )
         pack = AtlasReadPackService(self.db, self.tenant_id).resource_delivery_read_pack(
             employee_name=employee_name,
             period=period or "2026-06",
@@ -1012,10 +1138,6 @@ class _DeterministicAtlasResponder:
                 f"billable expenses {summary.get('billable_expense_total')}."
             ),
         ]
-        if "64%" in message:
-            lines.append(
-                "- User-stated utilization benchmark preserved: Alice is at 64% utilisation in June."
-            )
         for row in invoice_ready_time[:8]:
             lines.append(
                 f"- {row.get('project_name') or 'Project'}: client {row.get('client_name') or 'linked client'}; employee {row.get('employee_name') or 'employee'}; invoice-ready billable hours {row.get('hours')}; approval {row.get('approval_status')}."
@@ -1088,8 +1210,13 @@ class _DeterministicAtlasResponder:
         pack = O2CReadService(self.db, self.tenant_id).collections_read_pack(limit=25)
         lines = [
             "Collections readout:",
-            f"- Totals: {pack.get('totals', {}).get('open_invoice_count')} open invoices; {pack.get('totals', {}).get('overdue_invoice_count')} overdue; balances {pack.get('totals', {}).get('balances_by_currency')}.",
+            f"- Totals: {pack.get('totals', {}).get('open_invoice_count')} open invoices; {pack.get('totals', {}).get('overdue_invoice_count')} overdue; receivable balances {pack.get('totals', {}).get('balances_by_currency')}; overdue balances {pack.get('totals', {}).get('overdue_balance_by_currency')}; ageing {pack.get('totals', {}).get('ar_aging_by_currency')}.",
         ]
+        drafts = pack.get("totals", {}).get("draft_invoice_count")
+        if drafts:
+            lines.append(
+                f"- {drafts} draft invoice(s) {pack.get('totals', {}).get('draft_balance_by_currency')} are not receivables and are excluded from the totals above."
+            )
         due_for_action = 0
         for invoice in (pack.get("invoices") or [])[:8]:
             due_for_action += 1 if invoice.get("collections_policy_stage") else 0

@@ -313,14 +313,9 @@ class O2CReadService:
 
         summaries: list[dict[str, Any]] = []
         for client_id, client_invoices in grouped.items():
-            balances: dict[str, Decimal] = defaultdict(Decimal)
-            overdue: dict[str, Decimal] = defaultdict(Decimal)
-            for invoice in client_invoices:
-                currency = str(invoice["currency"])
-                balance = _decimal(invoice["balance_due"])
-                balances[currency] += balance
-                if invoice["invoice_state"] in {"overdue", "partially_paid"} and balance > 0:
-                    overdue[currency] += balance
+            rollup = receivable_rollup(client_invoices)
+            balances = rollup["balances"]
+            overdue = rollup["overdue"]
 
             overdue_invoices = [
                 invoice
@@ -333,11 +328,7 @@ class O2CReadService:
                     "client_id": client_id,
                     "client_name": client_invoices[0].get("client_name"),
                     "invoice_count": len(client_invoices),
-                    "open_invoice_count": sum(
-                        1
-                        for invoice in client_invoices
-                        if invoice["payment_status"] not in {"paid", "not_collectible"}
-                    ),
+                    "open_invoice_count": rollup["receivable_invoice_count"],
                     "overdue_invoice_count": len(overdue_invoices),
                     "balances_by_currency": {
                         currency: str(amount) for currency, amount in balances.items()
@@ -356,37 +347,101 @@ class O2CReadService:
         invoices: list[dict[str, Any]],
         customers: list[dict[str, Any]],
     ) -> dict[str, object]:
-        balances: dict[str, Decimal] = defaultdict(Decimal)
-        overdue: dict[str, Decimal] = defaultdict(Decimal)
-        for invoice in invoices:
-            currency = str(invoice["currency"])
-            balance = _decimal(invoice["balance_due"])
-            balances[currency] += balance
-            if invoice["invoice_state"] in {"overdue", "partially_paid"} and balance > 0:
-                overdue[currency] += balance
+        """Single AR contract for every Nous answer.
+
+        ``balances_by_currency`` / ``overdue_balance_by_currency`` /
+        ``ar_aging_by_currency`` only cover *receivable* invoices (issued and
+        unpaid). Draft and voided invoices are not receivables, so they are
+        reported separately and never inflate AR totals.
+        """
+        rollup = receivable_rollup(invoices)
         return {
             "invoice_count": len(invoices),
             "customer_count": len(customers),
-            "open_invoice_count": sum(
-                1
-                for invoice in invoices
-                if invoice["payment_status"] not in {"paid", "not_collectible"}
-            ),
+            "open_invoice_count": rollup["receivable_invoice_count"],
+            "draft_invoice_count": rollup["draft_invoice_count"],
+            "draft_balance_by_currency": _money_map(rollup["draft_balances"]),
             "overdue_invoice_count": sum(
                 1
                 for invoice in invoices
                 if invoice["invoice_state"] in {"overdue", "partially_paid"}
                 and _decimal(invoice["balance_due"]) > 0
             ),
-            "balances_by_currency": {
-                currency: str(amount) for currency, amount in balances.items()
+            "balances_by_currency": _money_map(rollup["balances"]),
+            "overdue_balance_by_currency": _money_map(rollup["overdue"]),
+            "ar_aging_by_currency": {
+                bucket: _money_map(amounts) for bucket, amounts in rollup["aging"].items()
             },
-            "overdue_balance_by_currency": {
-                currency: str(amount) for currency, amount in overdue.items()
-            },
+            "ar_contract": AR_CONTRACT_NOTE,
             "status_counts": dict(Counter(str(invoice["status"]) for invoice in invoices)),
             "state_counts": dict(Counter(str(invoice["invoice_state"]) for invoice in invoices)),
         }
+
+
+AR_CONTRACT_NOTE = (
+    "AR = issued, unpaid invoices by invoice currency (drafts and voided excluded). "
+    "Ageing buckets use days past due: 0_30 (incl. not yet due), 31_60, 61_90, over_90. "
+    "The posted-ledger AR ageing (reports ar_aging) is base-currency and only includes "
+    "invoices with posted journals; differences must be reported as unposted/other-currency, "
+    "never as a conflicting total."
+)
+
+_NON_RECEIVABLE_STATES = {"draft", "voided"}
+
+
+def _money_map(amounts: dict[str, Decimal]) -> dict[str, str]:
+    return {currency: str(amount) for currency, amount in sorted(amounts.items())}
+
+
+def _ledger_bucket(due_date_text: object, today: date) -> str:
+    due = _parse_date(due_date_text)
+    days = (today - due).days if due else 0
+    if days <= 30:
+        return "0_30"
+    if days <= 60:
+        return "31_60"
+    if days <= 90:
+        return "61_90"
+    return "over_90"
+
+
+def receivable_rollup(invoices: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate invoice summaries into the single AR contract (per currency)."""
+    today = date.today()
+    balances: dict[str, Decimal] = defaultdict(Decimal)
+    overdue: dict[str, Decimal] = defaultdict(Decimal)
+    draft_balances: dict[str, Decimal] = defaultdict(Decimal)
+    aging: dict[str, dict[str, Decimal]] = {
+        bucket: defaultdict(Decimal) for bucket in ("0_30", "31_60", "61_90", "over_90")
+    }
+    receivable_count = 0
+    draft_count = 0
+    for invoice in invoices:
+        currency = str(invoice["currency"])
+        balance = _decimal(invoice["balance_due"])
+        state = str(invoice["invoice_state"])
+        if state == "draft":
+            draft_count += 1
+            draft_balances[currency] += balance
+        if state in _NON_RECEIVABLE_STATES or invoice["payment_status"] in {
+            "paid",
+            "not_collectible",
+        }:
+            continue
+        receivable_count += 1
+        balances[currency] += balance
+        if state in {"overdue", "partially_paid"} and balance > 0:
+            overdue[currency] += balance
+        if balance > 0:
+            aging[_ledger_bucket(invoice.get("due_date"), today)][currency] += balance
+    return {
+        "balances": balances,
+        "overdue": overdue,
+        "draft_balances": draft_balances,
+        "aging": aging,
+        "receivable_invoice_count": receivable_count,
+        "draft_invoice_count": draft_count,
+    }
 
 
 def _decimal(value: object) -> Decimal:
