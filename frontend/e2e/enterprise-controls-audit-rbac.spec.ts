@@ -223,6 +223,12 @@ async function installEnterpriseMocks(page: Page): Promise<{ deniedApprovals: st
       return;
     }
 
+    if (url.includes('/accounting/journal-entries')) {
+      // Real endpoint returns a flat list; bill detail (#402) iterates it directly,
+      // so the generic `{items,total}` envelope below breaks the page.
+      await route.fulfill({ json: [] });
+      return;
+    }
     if (url.includes('/agents/runs')) {
       await route.fulfill({ json: { items: [], total: 0 } });
       return;

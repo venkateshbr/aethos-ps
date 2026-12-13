@@ -11,6 +11,14 @@ import { expect, test, type Page } from '@playwright/test';
  */
 
 async function seedSession(page: Page, role: string): Promise<void> {
+  // The app shell fires API calls (e.g. billing subscription-status) once a session
+  // exists. A reachable backend rejects the fake token with 401, and the auth
+  // interceptor then clears the session and bounces to the landing page — so the
+  // spec would only pass with no backend running. Stub the API layer to make the
+  // run hermetic regardless of what is listening on the API port.
+  await page.route('**/api/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }),
+  );
   await page.addInitScript(([r]) => {
     localStorage.setItem('aethos_token', 'e2e-fake-token');
     localStorage.setItem('aethos_tenant_id', '00000000-0000-0000-0000-000000000001');
