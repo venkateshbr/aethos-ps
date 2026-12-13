@@ -13,7 +13,7 @@ from app.api.v1.endpoints import atlas_tools
 from app.core.db import get_service_role_client
 from app.core.rbac import UserRole
 from app.main import app
-from app.services import atlas_context
+from app.services import atlas_context, atlas_write_authz
 from app.services.agent_run_ledger import AgentRunLedger
 from app.services.agent_tool_policy import AgentToolPolicyDecision
 from app.services.atlas_broker import AgentToolPolicy
@@ -62,6 +62,7 @@ def _install_broker_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(AgentToolPolicy, "decide", allow)
+    monkeypatch.setattr(atlas_write_authz, "_lookup_role_sync", lambda *_a: "member")  # write floor
     monkeypatch.setattr(
         SecurityService, "tenant_user_membership", AsyncMock(return_value={"role": "admin"})
     )

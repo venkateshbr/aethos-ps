@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.endpoints import atlas_tools
+from app.services import atlas_write_authz
 from app.services.agent_run_ledger import AgentRunLedger
 from app.services.atlas_context import AtlasToolContext
 from app.services.security_service import SecurityService
@@ -36,6 +37,9 @@ def broker(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(SecurityService, "effective_permissions", lookup)
     membership = AsyncMock(return_value={"role": "admin"})
     monkeypatch.setattr(SecurityService, "tenant_user_membership", membership)
+    # Write floor (#606): the fixture caller is an active admin; the floor itself is
+    # covered in test_atlas_write_authz.py.
+    monkeypatch.setattr(atlas_write_authz, "_lookup_role_sync", lambda *_a: "admin")
     start = AsyncMock(return_value="run-unit")
     record = AsyncMock()
     monkeypatch.setattr(AgentRunLedger, "start_run", start)

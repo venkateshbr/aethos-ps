@@ -16,6 +16,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.endpoints import atlas_tools
+from app.services import atlas_write_authz
 from app.services.agent_circuit_breaker import AgentCircuitBreaker
 from app.services.agent_run_ledger import AUDIT_LEDGER_WRITE_FAILED, AgentRunLedger
 from app.services.agents_service import FINANCE_OPS_CONTROL_ROOM_MIN_ROLE
@@ -86,6 +87,7 @@ def broker(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     membership = AsyncMock(return_value={"role": "admin"})
     monkeypatch.setattr(SecurityService, "effective_permissions", lookup)
     monkeypatch.setattr(SecurityService, "tenant_user_membership", membership)
+    monkeypatch.setattr(atlas_write_authz, "_lookup_role_sync", lambda *_a: "admin")  # write floor
     breaker = AsyncMock()
     monkeypatch.setattr(AgentCircuitBreaker, "record_tool_result", breaker)
     return SimpleNamespace(context=context, lookup=lookup, membership=membership, breaker=breaker)
@@ -307,9 +309,7 @@ async def test_unserialisable_payload_is_guarded_not_raised(
     ledger = AgentRunLedger(_RecordingDb(), TENANT)
 
     with caplog.at_level(logging.ERROR, logger="app.services.agent_run_ledger"):
-        started = await ledger.start_run(
-            agent_name="a", trigger_type="t", input_payload=circular
-        )
+        started = await ledger.start_run(agent_name="a", trigger_type="t", input_payload=circular)
         await ledger.record_tool_invocation(
             "run-1",
             tool_name="t",
