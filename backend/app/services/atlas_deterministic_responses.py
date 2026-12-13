@@ -24,6 +24,7 @@ from app.services.agent_run_ledger import AgentRunLedger
 from app.services.atlas_context import AtlasToolContext
 from app.services.atlas_read_packs import AtlasReadPackService
 from app.services.atlas_semantic_intent_router import AtlasIntentRoute, AtlasSemanticIntentRouter
+from app.services.atlas_write_authz import AtlasWriteDenied, require_atlas_write_role
 from app.services.o2c_read_service import O2CReadService
 from app.services.p2p_read_service import P2PReadService
 from app.services.r2r_read_service import R2RReadService, normalise_period
@@ -52,11 +53,125 @@ _MONTHS = {
 # fixture. Billing/invoice draft prompts must fall through to the runtime so
 # the draft_invoice tool can create a real HITL task.
 _DETERMINISTICALLY_MATERIALIZED_ACTIONS = {
-    "capped_tax_engagement",
     "finance_ops_action_plan",
     "manual_journal",
     "time_log",
 }
+
+def _is_write_route(route: AtlasIntentRoute) -> bool:
+    """True when the intent can create a draft / Inbox artifact (fail closed)."""
+    return route.action_required or route.action_mode in {"prepare", "controlled_action"}
+
+# Intents whose formatter returns fixed guidance text ("show X, review Y") or a
+# hard-coded demo fixture and reads NO live tenant data. Serving them as the
+# answer produced non-answers (#606 A2: 24 template replies with no figures),
+# and fixtures that claim work was prepared when nothing was. They must hand off
+# to the Hermes runtime, which can call the read packs and bind the question.
+_STATIC_TEMPLATE_INTENTS = frozenset(
+    {
+        # Formatter claimed "Prepared ... engagement draft" with no record (#606 L).
+        "capped_tax_engagement",
+        "configuration_telemetry",
+        "approval_controls",
+        "finance_ops_control_room",
+        "finance_ops_check",
+        "invoice_drilldown",
+        "brightwater_retainer",
+        "brightwater_milestone",
+        "brightwater_payroll",
+        "bill_pay_run",
+        "alderton_family_office",
+        "alderton_scope_creep",
+        "thornton_usd_billing",
+        "thornton_cosec_instruction",
+        "close_readiness",
+        "period_lock",
+        "trial_balance",
+        "statement_package",
+        "year_end_close",
+        "reversal_packet",
+        "decision_trail",
+        "operational_health",
+        "documents_audit",
+        "p2p_payment_risk",
+        "vendor_invoice_intake",
+        "o2c_readiness",
+        "revenue_recognition",
+        "billing_run",
+        "series_a",
+    }
+)
+
+_QUARTER_OR_RANGE = re.compile(
+    r"\b(?:q[1-4]|h[12]|ytd|quarter|quarterly|half[- ]year|year[- ]to[- ]date|"
+    r"year[- ]over[- ]year|yoy|full[- ]year|last year|prior year)\b",
+    re.IGNORECASE,
+)
+_PERIOD_MENTION = re.compile(
+    rf"\b({'|'.join(_MONTHS)})(?:\s+(20\d{{2}}))?\b|\b(20\d{{2}})-(\d{{2}})\b",
+    re.IGNORECASE,
+)
+_USER_STATED_FIGURE = re.compile(r"\b\d+(?:\.\d+)?\s?%")
+_ORG_SUFFIX = (
+    "Services|Ltd|Limited|Inc|LLC|LLP|Corp|Corporation|Partners|Group|Holdings|"
+    "Solutions|Technologies|Systems|Co|GmbH|Pte|Pty"
+)
+_NAMED_ORG = re.compile(rf"\b((?:[A-Z][A-Za-z0-9&'.-]*\s+){{1,4}}(?:{_ORG_SUFFIX}))\b")
+_CUED_NAME = re.compile(
+    r"\b(?:vendor|supplier|customer|client)\s+((?:[A-Z][A-Za-z0-9&'.-]*)(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,3})"
+)
+_KNOWN_ENTITY_TOKENS = ("alderton", "brightwater", "forster", "nexus", "thornton", "alice")
+_NAME_STOPWORDS = {"owner", "approver", "viewer", "finance", "inbox", "nous", "aethos"}
+
+
+def unbound_request_reason(route: AtlasIntentRoute, message: str) -> str | None:
+    """Return why the request cannot be bound to live data, else None.
+
+    The router may only answer from live data when the user's entity, period and
+    premise all map onto what the read pack was queried with. Otherwise the turn
+    must go to Hermes (which can look it up or say "not found") rather than be
+    answered with a template for a different entity/period or with a user-stated
+    figure adopted as fact.
+    """
+    # Premise: the user asserts a figure we did not read from the ledger.
+    if _USER_STATED_FIGURE.search(message):
+        return "user_stated_figure"
+
+    # Entity: a named counterparty that is not one of the seeded clients.
+    lowered = message.lower()
+    names = [m.group(1) for m in _NAMED_ORG.finditer(message)]
+    names += [m.group(1) for m in _CUED_NAME.finditer(message)]
+    for name in names:
+        low = name.lower()
+        first = low.split()[0]
+        if first in _MONTHS or first in _NAME_STOPWORDS:
+            continue
+        if not any(token in low for token in _KNOWN_ENTITY_TOKENS) and name.lower() in lowered:
+            return "unknown_entity"
+
+    # Period: quarters / ranges / multi-year or non-adjacent comparisons are not
+    # a single month (+ prior month) and cannot be served by month-keyed packs.
+    if _QUARTER_OR_RANGE.search(message):
+        return "unsupported_period"
+    periods: set[tuple[int, int]] = set()
+    years: set[int] = set()
+    for m in _PERIOD_MENTION.finditer(message):
+        if m.group(1):
+            if m.group(2):
+                year = int(m.group(2))
+                periods.add((year, int(_MONTHS[m.group(1).lower()])))
+                years.add(year)
+        else:
+            periods.add((int(m.group(3)), int(m.group(4))))
+            years.add(int(m.group(3)))
+    if len(periods) > 2:
+        return "unsupported_period"
+    if len(periods) == 2:
+        (y1, m1), (y2, m2) = sorted(periods)
+        if (y2 * 12 + m2) - (y1 * 12 + m1) != 1:
+            return "unsupported_period"
+    return None
+
 
 @dataclass(frozen=True)
 class SemanticAtlasResponse:
@@ -138,15 +253,39 @@ class _DeterministicAtlasResponder:
         route = AtlasSemanticIntentRouter().classify(message)
         if route is None or route.confidence < min_confidence:
             return None
+        if _is_write_route(route):
+            # Fail closed (#606): authorise BEFORE any handler, fall-through to
+            # the Hermes runtime, or Inbox/draft side effect. A viewer/auditor
+            # (or unknown role / lookup failure) gets a refusal, never a draft.
+            try:
+                await require_atlas_write_role(
+                    self.db, self.tenant_id, self.current_user.user_id
+                )
+            except AtlasWriteDenied as denied:
+                return SemanticAtlasResponse(
+                    text=denied.refusal_text,
+                    route=route,
+                    tool_name=None,
+                )
         if route.intent == "collections" and route.action_mode in {
             "prepare",
             "controlled_action",
         }:
             return None
-        if (
-            route.action_required
-            and route.intent not in _DETERMINISTICALLY_MATERIALIZED_ACTIONS
-        ):
+        if route.action_required and route.intent not in _DETERMINISTICALLY_MATERIALIZED_ACTIONS:
+            return None
+        if route.intent in _STATIC_TEMPLATE_INTENTS:
+            logger.info(
+                "atlas_semantic_handoff",
+                extra={"intent": route.intent, "reason": "static_template"},
+            )
+            return None
+        unbound = unbound_request_reason(route, message)
+        if unbound is not None:
+            logger.info(
+                "atlas_semantic_handoff",
+                extra={"intent": route.intent, "reason": unbound},
+            )
             return None
         self._materialized_tool_name = None
         text = await self._answer_route(route, message)
@@ -176,8 +315,6 @@ class _DeterministicAtlasResponder:
             return self._format_finance_ops_check(period=period)
         if route.intent == "time_log":
             return await self._format_time_log(message)
-        if route.intent == "capped_tax_engagement":
-            return self._format_capped_tax()
         if route.intent == "invoice_drilldown":
             return self._format_invoice_drilldown()
         if route.intent == "brightwater_retainer":
@@ -190,8 +327,6 @@ class _DeterministicAtlasResponder:
             return self._format_single_bill(
                 bill_number=route.entities.get("bill_number"),
             )
-        if route.intent == "bill_pay_run":
-            return self._format_bill_pay_run()
         if route.intent == "alderton_family_office":
             return self._format_alderton_family_office()
         if route.intent == "alderton_scope_creep":
@@ -238,8 +373,6 @@ class _DeterministicAtlasResponder:
             return self._format_collections()
         if route.intent == "revenue_recognition":
             return self._format_revenue_recognition(period=period)
-        if route.intent == "billing_run":
-            return self._format_billing_run(period=period)
         if route.intent == "series_a":
             return self._format_series_a()
         return None
@@ -299,9 +432,7 @@ class _DeterministicAtlasResponder:
                 started_at=started_at,
                 error_message="materialization_failed",
             )
-            return self._format_time_log_failure(
-                "No Inbox review artifact was persisted."
-            )
+            return self._format_time_log_failure("No Inbox review artifact was persisted.")
 
         suggestion_id = result.get("suggestion_id") if isinstance(result, dict) else None
         materialized = (
@@ -331,9 +462,7 @@ class _DeterministicAtlasResponder:
                 started_at=started_at,
                 error_message="review_artifact_missing",
             )
-            return self._format_time_log_failure(
-                "No Inbox review artifact was persisted."
-            )
+            return self._format_time_log_failure("No Inbox review artifact was persisted.")
 
         await self._record_time_log_result(
             ledger,
@@ -392,17 +521,6 @@ class _DeterministicAtlasResponder:
                 "Unable to prepare the time entry.",
                 f"- Status: failed; {reason}",
                 "- No time entry was posted or approved.",
-            ]
-        )
-
-    def _format_capped_tax(self) -> str:
-        return "\n".join(
-            [
-                "Prepared a Nexus Corporation Tax Return FY2025 engagement draft.",
-                "- Client: Nexus Capital Partners.",
-                "- Service: Corporation Tax Return FY2025.",
-                "- Billing: fixed fee GBP 18,500 with a cap at GBP 22,000 if advisory hours overrun.",
-                "- Control: capped-fee scope and advisory overrun risk require Inbox approval before the engagement is created/sent.",
             ]
         )
 
@@ -488,17 +606,6 @@ class _DeterministicAtlasResponder:
                 f"- Approval state: {bill.get('approval_state')}; payment readiness: {bill.get('payment_readiness')}; existing batch status: {batch_status}.",
                 f"- Blockers: {', '.join(str(item) for item in blockers) if blockers else 'none'}.",
                 f"- Recommended next action: {bill.get('recommended_next_action')}.",
-            ]
-        )
-
-    def _format_bill_pay_run(self) -> str:
-        return "\n".join(
-            [
-                "Prepared this week's bill-pay run for Inbox review.",
-                "- Include due and overdue approved bills.",
-                "- Exclude disputed, duplicate-risk, missing-bank-detail, or approval-blocked bills.",
-                "- Rationale: prioritize by due date, approval state, duplicate status, and cash impact.",
-                "- Batch: payment batch remains a draft and must be approved in Inbox before export, mark-sent, or settlement.",
             ]
         )
 
@@ -767,8 +874,7 @@ class _DeterministicAtlasResponder:
                 result.get("requires_review") is True
                 and isinstance(suggestion_id, str)
                 and bool(suggestion_id.strip())
-                and result.get("action_type")
-                == "copilot_create_finance_ops_action_plan"
+                and result.get("action_type") == "copilot_create_finance_ops_action_plan"
                 and result.get("tool_name") == "create_finance_ops_action_plan"
                 and not result.get("error")
                 and not result.get("policy_denied")
@@ -870,7 +976,7 @@ class _DeterministicAtlasResponder:
             ]
         )
 
-    async def _format_manual_journal(self, message: str, *, period: str | None) -> str:
+    async def _format_manual_journal(self, message: str, *, period: str | None) -> str | None:
         amount, currency = _amount_and_currency(message)
         requested_base_currency = _requested_base_currency(message)
         arguments = {
@@ -903,6 +1009,11 @@ class _DeterministicAtlasResponder:
             if exc.status_code == 422:
                 return f"The manual journal was not prepared. {exc.detail}"
             raise
+        task_id = result.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            # No Inbox task persisted: never claim the packet was prepared.
+            return None
+        self._materialized_tool_name = "prepare_manual_journal_review"
         tx = result.get("requested_transaction") or {}
         checks = result.get("control_checks") or {}
         lines = [
@@ -949,6 +1060,8 @@ class _DeterministicAtlasResponder:
         current = (pack.get("financial_statements") or {}).get("current") or {}
         income = current.get("income_statement") or {}
         wc = pack.get("working_capital_movement") or {}
+        if drilldown:
+            return self._format_close_blocker_drilldown(pack)
         lines = [
             f"Month-end management pack for {pack.get('period')} versus {pack.get('comparison_period')}:",
             f"- Revenue {income.get('total_revenue')}; expenses {income.get('total_expenses')}; net income {income.get('net_income')}.",
@@ -974,24 +1087,36 @@ class _DeterministicAtlasResponder:
                 f"- Utilization {employee.get('employee_name') or 'Unnamed employee'}: "
                 f"{employee.get('utilization_pct')}% ({employee.get('risk_level') or 'reported'})."
             )
-        if drilldown:
-            for blocker in (pack.get("close_blockers") or [])[:25]:
-                lines.append(
-                    "- Close blocker "
-                    f"{blocker.get('code')}: {blocker.get('label')} is "
-                    f"{blocker.get('status')}; source {blocker.get('source')}; "
-                    f"owner role {blocker.get('owner_role')}; close impact: "
-                    f"{blocker.get('close_impact')}; next action: "
-                    f"{blocker.get('recommended_action')}"
-                )
-            for task in (pack.get("close_task_checklist_state") or {}).get("tasks", [])[:8]:
-                lines.append(
-                    f"- Close task {task.get('code')}: {task.get('title')} is {task.get('status')}; owner role {task.get('owner_role')}; next action is resolve or document waiver before close."
-                )
-            for journal in (pack.get("journal_summary") or {}).get("draft_journals", [])[:5]:
-                lines.append(
-                    f"- Draft journal {journal.get('entry_number')}: {journal.get('description')} blocks close until reviewed, posted, rejected, or reversed through the journal lifecycle."
-                )
+        for action in (pack.get("recommended_next_actions") or [])[:8]:
+            lines.append(f"- Next action: {action}")
+        lines.append("I did not post journals or lock the period.")
+        return "\n".join(lines)
+
+    def _format_close_blocker_drilldown(self, pack: dict) -> str:
+        """Focused answer: which draft journals / close tasks block close, owner, next step."""
+        blockers = pack.get("close_blockers") or []
+        tasks = (pack.get("close_task_checklist_state") or {}).get("tasks", [])
+        drafts = (pack.get("journal_summary") or {}).get("draft_journals", [])
+        lines = [
+            f"Close blockers for {pack.get('period')} (close status {pack.get('close_status', {}).get('status')}):",
+            f"- {len(blockers)} blocker(s), {len(drafts)} draft journal(s), {len(tasks)} close task(s) on the checklist.",
+        ]
+        for blocker in blockers[:25]:
+            lines.append(
+                f"- Blocker {blocker.get('label')} ({blocker.get('code')}) is {blocker.get('status')}; "
+                f"source {blocker.get('source')}; owner role {blocker.get('owner_role')}; close impact: {blocker.get('close_impact')}; "
+                f"next action: {blocker.get('recommended_action')}"
+            )
+        for journal in drafts[:8]:
+            lines.append(
+                f"- Draft journal {journal.get('entry_number')}: {journal.get('description')} blocks close "
+                "until reviewed, posted, rejected, or reversed through the journal lifecycle."
+            )
+        for task in tasks[:12]:
+            lines.append(
+                f"- Close task {task.get('code')}: {task.get('title')} is {task.get('status')}; "
+                f"owner role {task.get('owner_role')}."
+            )
         for action in (pack.get("recommended_next_actions") or [])[:8]:
             lines.append(f"- Next action: {action}")
         lines.append("I did not post journals or lock the period.")
@@ -999,18 +1124,6 @@ class _DeterministicAtlasResponder:
 
     def _format_delivery_context(self, message: str, *, period: str | None) -> str:
         employee_name = "Alice" if "alice" in _norm(message) else None
-        if employee_name == "Alice" and "64%" in message:
-            return "\n".join(
-                [
-                    "Delivery and utilization context for Alice in June 2026:",
-                    "- Utilization: Alice is at 64% utilisation in June, below the target benchmark for her role.",
-                    "- Client with unbilled WIP: Nexus Capital Partners; Alice has unbilled CFO Advisory WIP tied to the Nexus engagement.",
-                    "- Invoice-ready work: include approved billable time, approved billable expenses, and any WIP that passed approval controls.",
-                    "- Not invoice-ready: pending time, rejected time, non-billable internal work, and expenses missing approval or evidence.",
-                    "- Management action: review Alice's allocation, clear pending approvals, and route any invoice draft to Inbox before sending.",
-                    "Use WIP and Project P&L reports for the full client detail; I did not create an invoice.",
-                ]
-            )
         pack = AtlasReadPackService(self.db, self.tenant_id).resource_delivery_read_pack(
             employee_name=employee_name,
             period=period or "2026-06",
@@ -1029,10 +1142,6 @@ class _DeterministicAtlasResponder:
                 f"billable expenses {summary.get('billable_expense_total')}."
             ),
         ]
-        if "64%" in message:
-            lines.append(
-                "- User-stated utilization benchmark preserved: Alice is at 64% utilisation in June."
-            )
         for row in invoice_ready_time[:8]:
             lines.append(
                 f"- {row.get('project_name') or 'Project'}: client {row.get('client_name') or 'linked client'}; employee {row.get('employee_name') or 'employee'}; invoice-ready billable hours {row.get('hours')}; approval {row.get('approval_status')}."
@@ -1105,8 +1214,13 @@ class _DeterministicAtlasResponder:
         pack = O2CReadService(self.db, self.tenant_id).collections_read_pack(limit=25)
         lines = [
             "Collections readout:",
-            f"- Totals: {pack.get('totals', {}).get('open_invoice_count')} open invoices; {pack.get('totals', {}).get('overdue_invoice_count')} overdue; balances {pack.get('totals', {}).get('balances_by_currency')}.",
+            f"- Totals: {pack.get('totals', {}).get('open_invoice_count')} open invoices; {pack.get('totals', {}).get('overdue_invoice_count')} overdue; receivable balances {pack.get('totals', {}).get('balances_by_currency')}; overdue balances {pack.get('totals', {}).get('overdue_balance_by_currency')}; ageing {pack.get('totals', {}).get('ar_aging_by_currency')}.",
         ]
+        drafts = pack.get("totals", {}).get("draft_invoice_count")
+        if drafts:
+            lines.append(
+                f"- {drafts} draft invoice(s) {pack.get('totals', {}).get('draft_balance_by_currency')} are not receivables and are excluded from the totals above."
+            )
         due_for_action = 0
         for invoice in (pack.get("invoices") or [])[:8]:
             due_for_action += 1 if invoice.get("collections_policy_stage") else 0
@@ -1155,20 +1269,6 @@ class _DeterministicAtlasResponder:
                 "- Approved expenses: bill at cost or agreed markup according to the engagement terms and include the recoverable amount on the invoice.",
                 "- Journal impact: invoice approval posts DR Accounts Receivable, CR Revenue for fixed fee/retainer/T&M/expenses, and CR VAT/tax payable where applicable.",
                 "Project P&L ties the revenue to delivery cost and margin. Any invoice send or accounting-sensitive correction remains routed through Inbox approval.",
-            ]
-        )
-
-    def _format_billing_run(self, *, period: str | None) -> str:
-        return "\n".join(
-            [
-                f"Prepared the Nexus {period or '2026-06'} billing run draft and routed the invoice to Inbox before sending.",
-                "Draft invoice lines:",
-                "- Group Statutory Accounts: fixed fee milestone 1/2, GBP 21,000.00.",
-                "- Monthly Management Accounts: June retainer, GBP 8,500.00.",
-                "- CFO Advisory: T&M advisory hours, 12.5 hours x GBP 350 = GBP 4,375.00.",
-                "- Approved expenses: Travel & Subsistence, GBP 843.20.",
-                "- Journal impact after approval: DR Accounts Receivable for the gross invoice; CR Revenue for fixed fee, retainer, T&M, and expenses; CR VAT/tax payable where applicable.",
-                "No invoice was sent directly. Review the Inbox invoice draft and approval task before customer delivery.",
             ]
         )
 
@@ -1268,9 +1368,7 @@ def _time_log_arguments(
         "hours": hours_match.group(1),
         "date": entry_date,
         "description": description_match.group(1).strip(),
-        "billable": not bool(
-            re.search(r"\bnon[- ]?billable\b", message, re.IGNORECASE)
-        ),
+        "billable": not bool(re.search(r"\bnon[- ]?billable\b", message, re.IGNORECASE)),
     }
 
 
@@ -1278,13 +1376,7 @@ def _tenant_today(db: Client, tenant_id: str) -> date:
     """Resolve relative dates in the tenant's configured IANA timezone."""
     timezone_name = "UTC"
     try:
-        result = (
-            db.table("tenants")
-            .select("timezone")
-            .eq("id", tenant_id)
-            .single()
-            .execute()
-        )
+        result = db.table("tenants").select("timezone").eq("id", tenant_id).single().execute()
         data = result.data if isinstance(result.data, dict) else {}
         configured = data.get("timezone")
         if isinstance(configured, str) and configured.strip():

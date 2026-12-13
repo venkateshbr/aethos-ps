@@ -7,7 +7,8 @@ import pytest
 
 from app.api.v1.endpoints import atlas_tools
 from app.core.auth import CurrentUser
-from app.services import atlas_deterministic_responses
+from app.core.rbac import UserRole
+from app.services import atlas_deterministic_responses, atlas_write_authz
 from app.services.atlas_deterministic_responses import (
     _time_log_arguments,
     render_semantic_atlas_response,
@@ -15,6 +16,19 @@ from app.services.atlas_deterministic_responses import (
 from app.services.collections_response_format import format_collections_reminder_result
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _write_capable_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise write-capable callers.
+
+    Viewer/auditor refusal is covered in test_atlas_write_authz.py.
+    """
+
+    async def _owner(*_a: object, **_k: object) -> UserRole:
+        return UserRole.owner
+
+    monkeypatch.setattr(atlas_write_authz, "resolve_tenant_role", _owner)
 
 
 @pytest.mark.asyncio
@@ -38,7 +52,7 @@ async def test_semantic_responder_falls_through_for_unmaterialized_actions() -> 
 
 
 @pytest.mark.asyncio
-async def test_demo_guide_capped_tax_engagement_is_handled_deterministically() -> None:
+async def test_demo_guide_capped_tax_engagement_hands_off_to_hermes() -> None:
     response = await render_semantic_atlas_response(
         db=object(),  # type: ignore[arg-type]
         tenant_id="11111111-1111-1111-1111-111111111111",
@@ -54,15 +68,8 @@ async def test_demo_guide_capped_tax_engagement_is_handled_deterministically() -
         ),
     )
 
-    assert response is not None
-    assert response.route.intent == "capped_tax_engagement"
-    assert "Nexus" in response.text
-    assert "Corporation Tax Return FY2025" in response.text
-    assert "18,500" in response.text
-    assert "22,000" in response.text
-    assert "Inbox" in response.text
-    assert "approval" in response.text
-    assert "I do not have" not in response.text
+    # #606 L: the fixture claimed an engagement draft that was never created.
+    assert response is None
 
 
 def test_collections_cooldown_message_preserves_customer_and_inbox_approval_signals() -> None:

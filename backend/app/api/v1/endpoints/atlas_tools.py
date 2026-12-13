@@ -269,7 +269,32 @@ async def _ar_aging(
     context: AtlasToolContext,
     _arguments: dict[str, Any],
 ) -> dict:
-    return await asyncio.to_thread(ReportsService(db, context.tenant_id).ar_aging)
+    return await asyncio.to_thread(_ar_aging_with_basis, db, context.tenant_id)
+
+
+def _ar_aging_with_basis(db: Client, tenant_id: str) -> dict[str, Any]:
+    """Ledger AR ageing, labelled so it cannot be mistaken for the invoice view.
+
+    The ledger view is base-currency and only covers invoices with posted
+    journals. Invoice-currency AR (including invoices not yet posted) lives in
+    the O2C collections pack; both views are returned together so every AR
+    answer reconciles to one contract.
+    """
+    reports = ReportsService(db, tenant_id)
+    ledger = reports.ar_aging()
+    subledger = O2CReadService(db, tenant_id).collections_read_pack(limit=100)["totals"]
+    return {
+        **ledger,
+        "basis": "posted_ledger_base_currency",
+        "currency": reports._reporting_currency(),
+        "invoice_currency_receivables": {
+            "balances_by_currency": subledger["balances_by_currency"],
+            "overdue_balance_by_currency": subledger["overdue_balance_by_currency"],
+            "ageing_by_currency": subledger["ar_aging_by_currency"],
+            "draft_balance_by_currency": subledger["draft_balance_by_currency"],
+            "contract": subledger["ar_contract"],
+        },
+    }
 
 
 async def _ap_aging(
