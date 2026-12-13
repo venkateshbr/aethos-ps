@@ -121,3 +121,19 @@ def test_batch2_employees_is_self_scoped_not_blanket(sql2: str) -> None:
     # the blanket loop must not include employees/time_entries
     assert "'employees'" not in sql2
     assert "'time_entries'" not in sql2
+
+
+# --- agent_tool_invocations (migration 0123, #606 B1) -------------------------
+
+
+def test_agent_tool_invocations_has_restrictive_erp_member_policy() -> None:
+    sql = (
+        Path(__file__).resolve().parents[2]
+        / "supabase"
+        / "migrations"
+        / "0123_agent_tool_invocations_erp_firewall.sql"
+    ).read_text()
+    assert "to_regclass('public.agent_tool_invocations')" in sql
+    assert "AS RESTRICTIVE" in sql
+    assert "is_tenant_erp_member(auth.uid(), tenant_id)" in sql
+    assert 'DROP POLICY IF EXISTS "erp_member_only"' in sql

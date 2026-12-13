@@ -13,6 +13,7 @@ from typing import Any, Literal
 from app.agents.base import mask_pii
 from app.agents.tool_registry import ToolRiskClass
 from app.services.agent_circuit_breaker import AgentCircuitBreaker
+from app.services.operational_telemetry import telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ def safe_snapshot(payload: Any) -> Any:
     return _json_safe(_mask_payload(payload))
 
 
+AUDIT_LEDGER_WRITE_FAILED = "audit_ledger_write_failed"
+_AUDIT_LEDGER_COUNTER = "audit_ledger_write"
+
+
 class AgentRunLedger:
     """Small interface over the agent run ledger tables.
 
@@ -41,6 +46,18 @@ class AgentRunLedger:
     def __init__(self, db: object, tenant_id: str) -> None:
         self.db = db
         self.tenant_id = tenant_id
+
+    def _write_failed(self, stage: str, *, exc_info: bool = True, **extra: object) -> None:
+        """Emit the alertable audit-gap signal: error log key plus counter (#606 A1)."""
+        logger.error(
+            AUDIT_LEDGER_WRITE_FAILED,
+            exc_info=exc_info,
+            extra={"tenant_id": self.tenant_id, "ledger_stage": stage, **extra},
+        )
+        try:
+            telemetry.record_background_failure(_AUDIT_LEDGER_COUNTER)
+        except Exception:  # pragma: no cover - the signal itself must never raise
+            pass
 
     async def start_run(
         self,
@@ -64,8 +81,6 @@ class AgentRunLedger:
         }
         if user_uuid := _uuid_or_none(user_id):
             row["user_id"] = user_uuid
-        if input_payload is not None:
-            row["input_hash"] = stable_payload_hash(input_payload)
         if prompt_version:
             row["prompt_version"] = prompt_version
         if model_version:
@@ -80,17 +95,18 @@ class AgentRunLedger:
             row["replay_pointer"] = replay_pointer
 
         try:
+            if input_payload is not None:
+                row["input_hash"] = stable_payload_hash(input_payload)
             result = await asyncio.to_thread(
                 lambda: self.db.table("agent_runs").insert(row).execute()
             )
             data = getattr(result, "data", None) or []
-            return str(data[0]["id"]) if data else None
+            if not data:
+                self._write_failed("start_run", exc_info=False, agent_name=agent_name)
+                return None
+            return str(data[0]["id"])
         except Exception:
-            logger.warning(
-                "agent_run_ledger_start_failed",
-                exc_info=True,
-                extra={"tenant_id": self.tenant_id, "agent_name": agent_name},
-            )
+            self._write_failed("start_run", agent_name=agent_name)
             return None
 
     async def complete_run(
@@ -112,8 +128,6 @@ class AgentRunLedger:
             "status": status,
             "completed_at": datetime.datetime.now(datetime.UTC).isoformat(),
         }
-        if output_payload is not None:
-            patch["output_hash"] = stable_payload_hash(output_payload)
         if error_message:
             patch["error_message"] = error_message[:1000]
         if model_version:
@@ -126,15 +140,13 @@ class AgentRunLedger:
             patch["cost_usd"] = cost_usd
 
         try:
+            if output_payload is not None:
+                patch["output_hash"] = stable_payload_hash(output_payload)
             await asyncio.to_thread(
                 lambda: self.db.table("agent_runs").update(patch).eq("id", run_id).execute()
             )
         except Exception:
-            logger.warning(
-                "agent_run_ledger_complete_failed",
-                exc_info=True,
-                extra={"tenant_id": self.tenant_id, "agent_run_id": run_id},
-            )
+            self._write_failed("complete_run", agent_run_id=run_id)
 
     async def record_tool_invocation(
         self,
@@ -150,8 +162,17 @@ class AgentRunLedger:
         duration_ms: int | None = None,
         error_message: str | None = None,
         external_tool_call_id: str | None = None,
+        input_snapshot: Any | None = None,
+        output_snapshot: Any | None = None,
     ) -> None:
+        """Record one tool call.
+
+        ``input_snapshot``/``output_snapshot`` override the default full (masked)
+        snapshots. The broker passes small allowlisted summaries so full ERP
+        payloads are never persisted, while the hashes still cover the full payloads.
+        """
         if not run_id:
+            self._write_failed("record_tool_invocation", exc_info=False, tool_name=tool_name)
             return
 
         row: dict[str, Any] = {
@@ -163,31 +184,27 @@ class AgentRunLedger:
         }
         if external_tool_call_id:
             row["external_tool_call_id"] = external_tool_call_id
-        if input_payload is not None:
-            row["input_hash"] = stable_payload_hash(input_payload)
-            row["input_snapshot"] = safe_snapshot(input_payload)
-        if output_payload is not None:
-            row["output_hash"] = stable_payload_hash(output_payload)
-            row["output_snapshot"] = safe_snapshot(output_payload)
         if duration_ms is not None:
             row["duration_ms"] = max(0, duration_ms)
         if error_message:
             row["error_message"] = error_message[:1000]
 
         try:
+            if input_payload is not None:
+                row["input_hash"] = stable_payload_hash(input_payload)
+                row["input_snapshot"] = (
+                    safe_snapshot(input_payload) if input_snapshot is None else input_snapshot
+                )
+            if output_payload is not None:
+                row["output_hash"] = stable_payload_hash(output_payload)
+                row["output_snapshot"] = (
+                    safe_snapshot(output_payload) if output_snapshot is None else output_snapshot
+                )
             await asyncio.to_thread(
                 lambda: self.db.table("agent_tool_invocations").insert(row).execute()
             )
         except Exception:
-            logger.warning(
-                "agent_tool_invocation_record_failed",
-                exc_info=True,
-                extra={
-                    "tenant_id": self.tenant_id,
-                    "agent_run_id": run_id,
-                    "tool_name": tool_name,
-                },
-            )
+            self._write_failed("record_tool_invocation", agent_run_id=run_id, tool_name=tool_name)
         if agent_name and action_type:
             await AgentCircuitBreaker(self.db, self.tenant_id).record_tool_result(
                 agent_name=agent_name,

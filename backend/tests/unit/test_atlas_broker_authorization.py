@@ -109,8 +109,10 @@ async def test_catalog_dispatches_only_with_domain_and_risk_grants(
     assert response.result == {"mock": True}
     handler.assert_awaited_once_with(broker.db, broker.context, {})
     assert broker.record.await_args.kwargs["status"] == "succeeded"
-    assert broker.record.await_args.kwargs["input_payload"] is None
-    assert broker.record.await_args.kwargs["output_payload"] is None
+    assert broker.record.await_args.kwargs["input_payload"] == {}
+    assert broker.record.await_args.kwargs["output_payload"] == {"mock": True}
+    # Persisted snapshots are allowlisted summaries, never the raw ERP payload.
+    assert broker.record.await_args.kwargs["output_snapshot"] == {}
 
 
 @pytest.mark.parametrize(
@@ -142,7 +144,6 @@ async def test_manual_journal_review_respects_action_controls(
     assert exc.value.status_code == 403
     handler.assert_not_awaited()
     assert broker.record.await_args.kwargs["status"] == "skipped"
-    assert broker.record.await_args.kwargs["input_payload"] is None
     assert broker.record.await_args.kwargs["output_payload"] is None
 
 
