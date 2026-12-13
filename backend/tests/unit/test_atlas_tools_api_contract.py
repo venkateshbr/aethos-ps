@@ -219,11 +219,29 @@ def test_atlas_tool_broker_finance_snapshot_uses_report_services(
         def ar_aging(self) -> dict[str, str]:
             return {"total": "100.00"}
 
+        def _reporting_currency(self) -> str:
+            return "GBP"
+
         def ap_aging(self) -> dict[str, str]:
             return {"total": "40.00"}
 
         def wip(self, *, engagement_id: str | None = None) -> list[dict[str, str | None]]:
             return [{"engagement_id": engagement_id, "wip_value": "25.00"}]
+
+    class _O2CReadService:
+        def __init__(self, db: object, tenant_id: str) -> None:
+            assert tenant_id == TENANT_ID
+
+        def collections_read_pack(self, **_kwargs: object) -> dict[str, Any]:
+            return {
+                "totals": {
+                    "balances_by_currency": {"GBP": "100.00", "USD": "50.00"},
+                    "overdue_balance_by_currency": {"GBP": "100.00"},
+                    "ar_aging_by_currency": {"over_90": {"GBP": "100.00"}},
+                    "draft_balance_by_currency": {"USD": "9.00"},
+                    "ar_contract": "AR contract",
+                }
+            }
 
     class _EngagementService:
         def __init__(self, db: object, tenant_id: str) -> None:
@@ -244,6 +262,7 @@ def test_atlas_tool_broker_finance_snapshot_uses_report_services(
             return [_EngagementResult({"id": "eng-active", "tenant_id": TENANT_ID})]
 
     monkeypatch.setattr(atlas_tools, "ReportsService", _ReportsService)
+    monkeypatch.setattr(atlas_tools, "O2CReadService", _O2CReadService)
     monkeypatch.setattr(atlas_tools, "EngagementService", _EngagementService)
     _install_broker_overrides(monkeypatch)
 
@@ -264,6 +283,14 @@ def test_atlas_tool_broker_finance_snapshot_uses_report_services(
     assert response.status_code == 200, response.text
     result = response.json()["result"]
     assert result["ar_aging"]["total"] == "100.00"
+    # One AR contract (#606): the ledger view is labelled with its basis/currency
+    # and carries the invoice-currency receivables so answers cannot diverge.
+    assert result["ar_aging"]["basis"] == "posted_ledger_base_currency"
+    assert result["ar_aging"]["currency"] == "GBP"
+    receivables = result["ar_aging"]["invoice_currency_receivables"]
+    assert receivables["balances_by_currency"] == {"GBP": "100.00", "USD": "50.00"}
+    assert receivables["overdue_balance_by_currency"] == {"GBP": "100.00"}
+    assert receivables["draft_balance_by_currency"] == {"USD": "9.00"}
     assert result["ap_aging"]["total"] == "40.00"
     assert result["wip"][0]["wip_value"] == "25.00"
     assert result["active_engagements"][0]["id"] == "eng-active"

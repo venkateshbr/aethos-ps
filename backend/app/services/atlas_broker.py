@@ -11,7 +11,7 @@ from typing import Any, Literal
 from fastapi import HTTPException, status
 
 from app.agents.tool_registry import ToolRiskClass, action_type_for_tool
-from app.core.rbac import UserRole, role_meets_minimum
+from app.core.rbac import MEMBER_FLOOR_ROLE, UserRole, role_meets_minimum
 from app.services.agent_run_ledger import AgentRunLedger, ToolInvocationStatus
 from app.services.agent_tool_policy import AgentToolPolicy
 from app.services.atlas_context import AtlasToolContext
@@ -114,7 +114,9 @@ async def dispatch_broker_tool(
             # needs at least `member`, read from the authoritative membership row.
             # Fails closed (missing/unknown role, lookup error) before policy/handler.
             try:
-                await require_atlas_write_role(db, context.tenant_id, context.user_id)
+                await require_atlas_write_role(
+                    db, context.tenant_id, context.user_id, minimum=MEMBER_FLOOR_ROLE
+                )
             except AtlasWriteDenied as exc:
                 outcome, reason = "skipped", "write_role_denied"
                 raise _denied() from exc

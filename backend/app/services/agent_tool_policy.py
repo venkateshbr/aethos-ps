@@ -7,22 +7,22 @@ import datetime
 from dataclasses import dataclass
 
 from app.agents.tool_registry import ToolRiskClass
-from app.core.rbac import ROLE_HIERARCHY, UserRole
+from app.core.rbac import MEMBER_FLOOR_ROLE, ROLE_HIERARCHY, UserRole
 from app.services.security_service import SecurityService
 
 _DEFAULT_ACTION_TYPE = "default"
 
 _MINIMUM_ROLE_BY_RISK: dict[ToolRiskClass, UserRole] = {
     "read_only": UserRole.viewer,
-    "draft": UserRole.member,
-    "write_low_risk": UserRole.member,
+    "draft": MEMBER_FLOOR_ROLE,
+    "write_low_risk": MEMBER_FLOOR_ROLE,
     "write_money_in": UserRole.manager,
     "write_money_out": UserRole.admin,
     "accounting": UserRole.admin,
 }
 
 # Lowest role allowed to run any non-read-only tool regardless of privileges.
-_WRITE_FLOOR_ROLE = UserRole.member
+_WRITE_FLOOR_ROLE = MEMBER_FLOOR_ROLE
 
 _PRIVILEGE_BY_RISK: dict[ToolRiskClass, str] = {
     "read_only": "atlas.tools.read",

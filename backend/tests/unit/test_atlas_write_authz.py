@@ -437,3 +437,171 @@ def _allow_policy(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureReques
         )
 
     monkeypatch.setattr(AgentToolPolicy, "decide", _decide)
+
+
+# --------------------------------------------------------------------------- #
+# Prahari pre-merge asks (#606 / #614)
+# --------------------------------------------------------------------------- #
+
+
+class _RecordingQuery(_Query):
+    """Records filters; honours ``is_(col, 'null')`` against a membership row."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        super().__init__([])
+        self._row = row
+        self.is_filters: list[tuple[str, Any]] = []
+        self.eq_filters: list[tuple[str, Any]] = []
+
+    def eq(self, column: str, value: Any) -> _RecordingQuery:  # type: ignore[override]
+        self.eq_filters.append((column, value))
+        return self
+
+    def is_(self, column: str, value: Any) -> _RecordingQuery:  # type: ignore[override]
+        self.is_filters.append((column, value))
+        return self
+
+    def execute(self) -> _Result:
+        revoked = any(
+            self._row.get(col) is not None for col, val in self.is_filters if val == "null"
+        )
+        return _Result([] if revoked else [{"role": self._row["role"]}])
+
+
+class _MembershipDb:
+    def __init__(self, row: dict[str, Any]) -> None:
+        self.row = row
+        self.queries: list[_RecordingQuery] = []
+
+    def table(self, name: str) -> _RecordingQuery:
+        assert name == "tenant_users"
+        query = _RecordingQuery(self.row)
+        self.queries.append(query)
+        return query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("column", ["deleted_at", "deactivated_at"])
+async def test_revoked_or_deleted_membership_is_refused(column: str) -> None:
+    from app.services.atlas_write_authz import (
+        AtlasWriteDenied,
+        require_atlas_write_role,
+        resolve_tenant_role,
+    )
+
+    # An owner whose membership was deleted/deactivated must not pass.
+    db = _MembershipDb({"role": "owner", column: "2026-01-01T00:00:00Z"})
+    assert await resolve_tenant_role(db, TENANT_ID, USER_ID) is None  # type: ignore[arg-type]
+    with pytest.raises(AtlasWriteDenied):
+        await require_atlas_write_role(db, TENANT_ID, USER_ID)  # type: ignore[arg-type]
+
+    # The query itself must filter on BOTH soft-delete columns (not a post-hoc check).
+    query = db.queries[0]
+    assert ("deleted_at", "null") in query.is_filters
+    assert ("deactivated_at", "null") in query.is_filters
+    assert ("tenant_id", TENANT_ID) in query.eq_filters
+    assert ("user_id", USER_ID) in query.eq_filters
+
+    # Control: the same role with an active membership is allowed.
+    active = _MembershipDb({"role": "owner", "deleted_at": None, "deactivated_at": None})
+    assert await require_atlas_write_role(active, TENANT_ID, USER_ID) is not None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("role", [*READ_ONLY_ROLES, None])
+def test_write_gate_refusal_does_not_feed_copilot_agent_breaker(
+    role: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.agent_run_ledger import AgentRunLedger
+
+    recorded: list[dict[str, Any]] = []
+    original = AgentRunLedger.record_tool_invocation
+
+    async def _spy(self: Any, run_id: Any, **kwargs: Any) -> Any:
+        recorded.append(kwargs)
+        return await original(self, run_id, **kwargs)
+
+    monkeypatch.setattr(AgentRunLedger, "record_tool_invocation", _spy)
+
+    async def _handler(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise AssertionError("handler must not run for a refused role")
+
+    _patch_handler(monkeypatch, "aethos.o2c.draft_invoice", _handler)
+    response = _post_tool(monkeypatch, _RoleDb(role), "aethos.o2c.draft_invoice", {})
+
+    assert response.status_code == 403, response.text
+    assert recorded, "refusal must still be audited"
+    for call in recorded:
+        # agent_name/action_type are what make the ledger feed the circuit breaker.
+        assert call.get("agent_name") is None
+        assert call.get("action_type") is None
+        assert call.get("status") == "skipped"
+        assert call.get("error_message") == "write_role_denied"
+
+
+def test_every_artifact_materializing_intent_is_gated_by_write_route() -> None:
+    """Invariant: an intent that can materialize an artifact cannot bypass the gate."""
+    import ast
+    import inspect
+
+    from app.services import atlas_deterministic_responses as responses
+    from app.services.atlas_semantic_intent_router import _DEFINITIONS, AtlasIntentRoute
+
+    materialized = set(responses._DETERMINISTICALLY_MATERIALIZED_ACTIONS)
+    assert materialized == {"finance_ops_action_plan", "manual_journal", "time_log"}
+
+    # 1. Each materializing intent is declared action_required in the router, so
+    #    _is_write_route() is True for every route it can produce, in any mode.
+    by_intent = {d.intent: d for d in _DEFINITIONS}
+    for intent in materialized:
+        assert by_intent[intent].action_required, intent
+        for mode in ("explain", "prepare", "controlled_action"):
+            route = AtlasIntentRoute(
+                intent=intent,
+                confidence=0.9,
+                action_mode=mode,  # type: ignore[arg-type]
+                action_required=by_intent[intent].action_required,
+                entities={},
+                matched_concepts=[],
+                negation_detected=False,
+                reason="invariant",
+            )
+            assert responses._is_write_route(route), (intent, mode)
+
+    # 3. Only the three known handlers assign a materialized tool name; a new
+    #    materializer must be added here (and to the materialized set + gate).
+    tree = ast.parse(inspect.getsource(responses))
+    assigned: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(t, ast.Attribute) and t.attr == "_materialized_tool_name"
+                for t in node.targets
+            )
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            assigned.add(node.value.value)
+    assert assigned == {
+        "log_time_entry",
+        "create_finance_ops_action_plan",
+        "prepare_manual_journal_review",
+    }
+
+    # 4. The gate precedes every hand-off/handler in semantic_answer.
+    source = inspect.getsource(responses._DeterministicAtlasResponder.semantic_answer)
+    gate = source.index("require_atlas_write_role")
+    for marker in ("_STATIC_TEMPLATE_INTENTS", "unbound_request_reason", "_answer_route"):
+        assert gate < source.index(marker), marker
+
+
+def test_member_floor_is_one_shared_constant() -> None:
+    from app.core.rbac import MEMBER_FLOOR_ROLE, UserRole
+    from app.services import agent_tool_policy, atlas_broker, atlas_write_authz
+
+    assert MEMBER_FLOOR_ROLE is UserRole.member
+    assert atlas_write_authz.ATLAS_WRITE_MIN_ROLE is MEMBER_FLOOR_ROLE
+    assert agent_tool_policy._WRITE_FLOOR_ROLE is MEMBER_FLOOR_ROLE
+    assert agent_tool_policy._MINIMUM_ROLE_BY_RISK["draft"] is MEMBER_FLOOR_ROLE
+    assert agent_tool_policy._MINIMUM_ROLE_BY_RISK["write_low_risk"] is MEMBER_FLOOR_ROLE
+    assert atlas_broker.MEMBER_FLOOR_ROLE is MEMBER_FLOOR_ROLE

@@ -52,6 +52,10 @@ class UserRole(StrEnum):
     employee = "employee"
 
 
+# Single shared floor for any write/draft path (#606, #529): atlas_write_authz,
+# agent_tool_policy and atlas_broker.dispatch_broker_tool all import this.
+MEMBER_FLOOR_ROLE: UserRole = UserRole.member
+
 ROLE_HIERARCHY: dict[UserRole, int] = {
     UserRole.owner: 6,
     UserRole.admin: 5,

@@ -21,12 +21,12 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from app.core.rbac import UserRole, role_meets_minimum
+from app.core.rbac import MEMBER_FLOOR_ROLE, UserRole, role_meets_minimum
 from supabase import Client
 
 logger = logging.getLogger(__name__)
 
-ATLAS_WRITE_MIN_ROLE = UserRole.member
+ATLAS_WRITE_MIN_ROLE = MEMBER_FLOOR_ROLE
 
 REFUSAL_TEXT = (
     "I can't prepare that for you: your role in this workspace is read-only "
@@ -85,10 +85,16 @@ async def resolve_tenant_role(db: Client, tenant_id: str, user_id: str) -> UserR
         return None
 
 
-async def require_atlas_write_role(db: Client, tenant_id: str, user_id: str) -> UserRole:
+async def require_atlas_write_role(
+    db: Client,
+    tenant_id: str,
+    user_id: str,
+    *,
+    minimum: UserRole = MEMBER_FLOOR_ROLE,
+) -> UserRole:
     """Raise :class:`AtlasWriteDenied` unless the caller may prepare drafts."""
     role = await resolve_tenant_role(db, tenant_id, user_id)
-    if role is None or not role_meets_minimum(role, ATLAS_WRITE_MIN_ROLE):
+    if role is None or not role_meets_minimum(role, minimum):
         logger.info(
             "atlas_write_denied",
             extra={"tenant_id": tenant_id, "role": role.value if role else None},
