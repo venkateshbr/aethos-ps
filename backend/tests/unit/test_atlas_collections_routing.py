@@ -5,10 +5,22 @@ from __future__ import annotations
 import pytest
 
 from app.core.auth import CurrentUser
+from app.core.rbac import UserRole
+from app.services import atlas_write_authz
 from app.services.atlas_deterministic_responses import render_semantic_atlas_response
 from app.services.atlas_semantic_intent_router import AtlasSemanticIntentRouter
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _write_capable_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write-capable caller; viewer/auditor refusal is in test_atlas_write_authz.py."""
+
+    async def _owner(*_a: object, **_k: object) -> UserRole:
+        return UserRole.owner
+
+    monkeypatch.setattr(atlas_write_authz, "resolve_tenant_role", _owner)
 
 
 @pytest.mark.asyncio

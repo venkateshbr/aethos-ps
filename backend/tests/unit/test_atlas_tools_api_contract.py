@@ -9,10 +9,24 @@ from fastapi.testclient import TestClient
 
 from app.api.v1.endpoints import atlas_tools
 from app.core.db import get_service_role_client
+from app.core.rbac import UserRole
 from app.main import app
-from app.services import atlas_context
+from app.services import atlas_context, atlas_write_authz
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _write_capable_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These contract tests exercise write-capable callers.
+
+    Viewer/auditor refusal is covered in test_atlas_write_authz.py.
+    """
+
+    async def _owner(*_a: object, **_k: object) -> UserRole:
+        return UserRole.owner
+
+    monkeypatch.setattr(atlas_write_authz, "resolve_tenant_role", _owner)
 
 TENANT_ID = "tenant-from-context"
 USER_ID = "user-1"

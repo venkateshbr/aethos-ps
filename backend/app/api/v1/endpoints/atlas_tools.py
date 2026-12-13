@@ -38,6 +38,7 @@ from app.services.atlas_context import (
     verify_atlas_context_ref,
 )
 from app.services.atlas_read_packs import AtlasReadPackService
+from app.services.atlas_write_authz import AtlasWriteDenied, require_atlas_write_role
 from app.services.engagements_service import EngagementService
 from app.services.o2c_read_service import O2CReadService
 from app.services.p2p_read_service import P2PReadService
@@ -60,6 +61,31 @@ _BILLING_ARRANGEMENTS = {
     "mixed",
 }
 _SERVICE_LINES = {"accounting", "tax", "cosec", "payroll", "advisory", "other"}
+# Tools that never create a draft/Inbox artifact. Anything NOT listed here is
+# treated as a write tool and gated on the caller's tenant role (fail closed).
+_READ_ONLY_TOOLS = frozenset(
+    {
+        "aethos.documents.intake_read_pack",
+        "aethos.documents.audit_read_pack",
+        "aethos.cosec.reminders_read_pack",
+        "aethos.engagements.list",
+        "aethos.engagements.structure_read_pack",
+        "aethos.finance.ar_aging",
+        "aethos.finance.ap_aging",
+        "aethos.finance.wip",
+        "aethos.delivery.resource_read_pack",
+        "aethos.finance_ops.snapshot",
+        "aethos.finance_ops.control_room",
+        "aethos.operational_health.read_pack",
+        "aethos.configuration_telemetry.read_pack",
+        "aethos.approval_controls.read_pack",
+        "aethos.o2c.collections_read_pack",
+        "aethos.p2p.payment_risk_read_pack",
+        "aethos.r2r.generate_financial_statement_package",
+        "aethos.r2r.management_pack_read_pack",
+        "aethos.r2r.accounting_decision_trail_read_pack",
+    }
+)
 _PERIOD_RE = re.compile(r"^\d{4}-\d{2}$")
 
 
@@ -136,6 +162,12 @@ async def execute_atlas_tool(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Nous tool is not available",
         )
+
+    if payload.tool_name not in _READ_ONLY_TOOLS:
+        # Fail closed: every tool not explicitly allowlisted as read-only is a
+        # write/draft tool and needs a write-capable tenant role *before* it can
+        # create any Inbox task, suggestion or draft (#606).
+        await _require_write_role(db, context)
 
     result = await tool(db, context, payload.arguments)
     return AtlasToolExecuteResponse(tool_name=payload.tool_name, result=result)
@@ -441,6 +473,7 @@ async def _create_engagement_review(
     context: AtlasToolContext,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
+    await _require_write_role(db, context)
     client_name = _required_string(arguments.get("client_name"), "client_name")
     engagement_name = _required_string(arguments.get("engagement_name"), "engagement_name")
     billing_arrangement = _billing_arrangement(
@@ -691,6 +724,7 @@ async def _prepare_manual_journal_review(
     context: AtlasToolContext,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
+    await _require_write_role(db, context)
     period = _required_period(arguments.get("period"))
     entry_date = _optional_date(arguments.get("entry_date"), "entry_date") or _period_end_date(
         period
@@ -958,6 +992,17 @@ async def _run_copilot_policy_tool(
         )
     )
     return await agent._execute_tool_with_policy(tool_name, tool_input)
+
+
+async def _require_write_role(db: Client, context: AtlasToolContext) -> None:
+    """403 unless the verified context user may prepare drafts (viewer/auditor may not)."""
+    try:
+        await require_atlas_write_role(db, context.tenant_id, context.user_id)
+    except AtlasWriteDenied as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient role: your role is read-only and cannot prepare drafts",
+        ) from exc
 
 
 def _period_end_date(period: str) -> str:
