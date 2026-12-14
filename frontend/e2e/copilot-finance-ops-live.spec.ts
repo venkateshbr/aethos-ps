@@ -498,12 +498,14 @@ async function listOpenTasks(
   config: SupabaseAdminConfig,
   tenantId: string,
   kind: string,
+  createdAtGte?: string,
 ): Promise<HitlTaskRow[]> {
   return await restSelect<HitlTaskRow>(request, config, 'hitl_tasks', {
     select: 'id,title,kind,payload,agent_suggestion_id,created_at',
     tenant_id: `eq.${tenantId}`,
     kind: `eq.${kind}`,
     status: 'eq.open',
+    ...(createdAtGte ? { created_at: `gte.${createdAtGte}` } : {}),
     order: 'created_at.desc',
     limit: '50',
   });
@@ -704,6 +706,9 @@ test.describe('Copilot finance-ops live flows (#260 #261 #262 #264 #265 #266 #26
           config!,
           auth!.tenantId,
           'copilot_create_finance_ops_action_plan',
+          // Only a plan created by this run's prompt; an older open plan from a
+          // previous run matched first and made the test navigate away mid-stream.
+          startedAt,
         );
         const match = tasks.find((candidate) => {
           const payload = payloadObject(candidate);
@@ -1145,7 +1150,11 @@ test.describe('Copilot finance-ops live flows (#260 #261 #262 #264 #265 #266 #26
         });
         const match = rows.find((row) =>
           row.status === 'succeeded'
-          && row.input_snapshot?.['period_start'] === CLOSE_PERIOD
+          // The broker ledger stores the caller's raw `period_start` (metadata-only
+          // snapshot, #594); it does not normalise it. The tool accepts both
+          // YYYY-MM and YYYY-MM-DD for the same period, and the model may send
+          // either, so accept both forms of CLOSE_PERIOD (#606, #261).
+          && [CLOSE_PERIOD, `${CLOSE_PERIOD}-01`].includes(String(row.input_snapshot?.['period_start']))
           && row.output_snapshot?.['generated_statement_package'] === true
         );
         return match?.id ?? '';
