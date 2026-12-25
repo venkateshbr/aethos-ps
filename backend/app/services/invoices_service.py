@@ -741,7 +741,14 @@ class InvoicesService:
         row = await self._repo.get_by_id(invoice_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Invoice not found")
-        if row["status"] not in ("approved", "draft"):
+        # #631: only approved invoices carry their AR journal. Sending a draft
+        # would mark it 'sent' with nothing posted (O2C-23 / LIVE-12).
+        if row["status"] == "draft":
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot send a draft invoice; approve it first",
+            )
+        if row["status"] != "approved":
             raise HTTPException(
                 status_code=409,
                 detail=f"Cannot send invoice with status={row['status']}",

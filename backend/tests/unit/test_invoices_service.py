@@ -14,6 +14,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 pytestmark = pytest.mark.unit
 
@@ -153,11 +154,37 @@ async def test_invoice_repository_invalid_uuid_returns_empty_without_db(
 
 
 # ---------------------------------------------------------------------------
-# Issue #50 — send_invoice requires approved or draft status
+# Issue #50 / #631 — send_invoice requires approved status
 # ---------------------------------------------------------------------------
 
 
-def test_send_invoice_requires_approved_or_draft_status(
+def test_send_invoice_rejects_draft_with_409_and_writes_nothing(
+    mock_db: MagicMock,
+    tenant_id: str,
+    invoice_id: str,
+) -> None:
+    """#631: a draft has no AR journal, so sending it must be refused.
+
+    Sending a draft used to mark it 'sent' with no journal posted, leaving AR
+    out of step with the sub-ledger (finding O2C-23 / LIVE-12).
+    """
+    from app.services.invoices_service import InvoicesService
+
+    svc = InvoicesService(mock_db, tenant_id)
+    svc._repo.get_by_id = AsyncMock(return_value=_draft_invoice(invoice_id, tenant_id))
+    svc._repo.update = AsyncMock()
+    svc._repo.get_tenant = AsyncMock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(svc.send_invoice(invoice_id, sent_by="user-uuid-001"))
+
+    assert exc_info.value.status_code == 409
+    assert "approve" in exc_info.value.detail.lower()
+    svc._repo.update.assert_not_called()
+    svc._repo.get_tenant.assert_not_called()
+
+
+def test_send_invoice_requires_approved_status(
     mock_db: MagicMock,
     tenant_id: str,
     invoice_id: str,
