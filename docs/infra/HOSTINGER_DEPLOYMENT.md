@@ -522,7 +522,29 @@ Production (`aethos.ishirock.tech`) uses the **same Supabase project** as the
 local `.env` (`SUPABASE_URL` → `glcljucaayeesvrsjths`). There is not a separate
 prod database. Consequences: DB migrations only need to be applied once to that
 shared project, and a tenant/user created during testing already exists in
-"prod". The deploy only ships new **code** to the VPS; it does not touch the DB.
+"prod".
+
+### Migrations on deploy (#625)
+
+Every deploy runs the one-shot `migrate` service
+(`backend/scripts/apply_migrations.py`) before `api` starts:
+
+- Applied files are recorded in `public.schema_migration_ledger`. Each run
+  applies every file under `backend/supabase/migrations/` that has no ledger
+  row, in filename order.
+- First run on the existing database: files up to and including the baseline
+  (`0123_agent_tool_invocations_erp_firewall.sql`, override with
+  `MIGRATIONS_BASELINE`) are recorded as applied **without being run**, because
+  the historical files are not idempotent. Later files are applied.
+- `api` has `depends_on: migrate: service_completed_successfully`. If a
+  migration fails, the new `api` does not start, the health check does not see
+  the new `build_sha`, and the workflow fails. The "Confirm migrations applied"
+  step prints the `migrate` logs on every deploy and fails if it cannot find
+  `apply_migrations: done`.
+- The workflow input `apply_migrations` is optional: filenames to **re-apply**
+  even though they are recorded (idempotent files only).
+- The ledger does not detect drift between the database and files at or below
+  the baseline; that is #630 (FA7g).
 
 ## Production Integrations To Update
 

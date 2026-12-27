@@ -116,6 +116,10 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment: *api-environment
+    # #625: the new build must not start against a schema it does not match.
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test:
         [
@@ -183,19 +187,19 @@ services:
     networks:
       - aethos-internal
 
-  # One-shot, opt-in DB migration applier. Runs only under the `migrate` profile
-  # and only applies the migrations named in APPLY_MIGRATIONS (never the full
-  # history). Use it when the developer's machine cannot reach the DB but the VPS
-  # can. Exits after applying; nothing depends on it.
+  # One-shot DB migration applier (#625). Runs on EVERY deploy: applies each
+  # migration file the database lacks (tracked in schema_migration_ledger) and
+  # exits. `api` depends on it completing successfully, so a failed migration
+  # stops the new build from starting. APPLY_MIGRATIONS is optional: filenames
+  # to re-apply even though they are recorded (idempotent files only).
   migrate:
     image: "ghcr.io/venkateshbr/aethos-ps-api:${AETHOS_IMAGE_TAG:-latest}"
     restart: "no"
-    profiles:
-      - migrate
     command: ["python", "scripts/apply_migrations.py"]
     environment:
       <<: *api-environment
       APPLY_MIGRATIONS: "${APPLY_MIGRATIONS:-}"
+      MIGRATIONS_BASELINE: "${MIGRATIONS_BASELINE:-}"
     networks:
       - aethos-internal
 

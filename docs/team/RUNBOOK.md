@@ -51,7 +51,7 @@ Manual `workflow_dispatch` of `.github/workflows/deploy-hostinger.yml` (builds i
 Re-run the deploy workflow with the previous image tag / SHA, or on the VPS: `docker compose -f docker-compose.hostinger.registry.yml pull <service>@<previous tag> && docker compose up -d <service>`. Full procedure in `docs/infra/HOSTINGER_DEPLOYMENT.md`.
 
 ### DB migrations
-`cd backend && uv run python -m scripts.apply_migrations` (idempotent, see script header) after a verified Supabase backup. Never apply a migration that has not passed the unit contract tests.
+Every deploy applies pending migrations automatically through the one-shot `migrate` service and fails if one does not apply (#625; see "Migrations on deploy" in `docs/infra/HOSTINGER_DEPLOYMENT.md`). To run the same applier by hand: `cd backend && uv run python -m scripts.apply_migrations` (applies only files missing from `schema_migration_ledger`; see script header) after a verified Supabase backup. Never apply a migration that has not passed the unit contract tests.
 
 ## Common operations
 
