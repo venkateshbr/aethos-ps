@@ -36,6 +36,29 @@ def test_send_unknown_invoice_returns_404(admin_a: httpx.Client) -> None:
     assert r.status_code == 404, r.text
 
 
+def test_send_draft_invoice_returns_409_and_stays_draft(
+    admin_a: httpx.Client, world: SeedWorld
+) -> None:
+    """#631: only an approved invoice (which has its AR journal) can be sent."""
+    body = {
+        "engagement_id": world.tenant_a.engagement_ids[0],
+        "client_id": world.tenant_a.client_ids[0],
+        "currency": "GBP",
+        "lines": [{"description": "#631 draft send", "quantity": "1", "unit_price": "100.00"}],
+    }
+    r = admin_a.post("/api/v1/invoices", json=body)
+    assert r.status_code == 201, r.text
+    inv_id = r.json()["id"]
+
+    r2 = admin_a.post(f"/api/v1/invoices/{inv_id}/send")
+    assert r2.status_code == 409, r2.text
+
+    r3 = admin_a.get(f"/api/v1/invoices/{inv_id}")
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["status"] == "draft"
+    assert r3.json().get("sent_at") is None
+
+
 def test_send_cross_tenant_invoice_returns_404(
     admin_a: httpx.Client, world: SeedWorld, api_base_url: str
 ) -> None:
