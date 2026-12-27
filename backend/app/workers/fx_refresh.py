@@ -16,6 +16,9 @@ Rate model:
 Upsert conflict key: (from_currency, to_currency, rate_date).
 
 Returns a summary dict: {"updated": int, "skipped": int, "errors": list[str]}
+
+#626: if any step recorded an error the task saves what it can and then raises
+``PeriodicJobError``, so the queue shows the job as Failed instead of Success.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.db import get_service_role_client
+from app.workers.job_errors import raise_if_errors
 from app.workers.procrastinate_app import app
 
 logger = logging.getLogger(__name__)
@@ -54,6 +58,9 @@ async def fx_refresh_worker(timestamp: int) -> dict:
 
     Returns:
         {"updated": int, "skipped": int, "errors": list[str]}
+
+    Raises:
+        PeriodicJobError: when the fetch, any rate, or the upsert failed (#626).
     """
     _ = timestamp  # provided by Procrastinate periodic; we use date.today() instead
     today = date.today()
@@ -94,14 +101,18 @@ async def fx_refresh_worker(timestamp: int) -> dict:
     except httpx.HTTPError as exc:
         error_msg = f"HTTP error fetching FX rates: {exc}"
         logger.error(error_msg)
-        return {"updated": 0, "skipped": 0, "errors": [error_msg]}
+        raise_if_errors(
+            "fx_refresh_worker", [error_msg], {"updated": 0, "skipped": 0, "errors": [error_msg]}
+        )
 
     raw_rates: dict[str, float] = payload.get("rates", {})
 
     if not raw_rates:
         error_msg = "FX API returned empty rates payload"
         logger.error(error_msg)
-        return {"updated": 0, "skipped": 0, "errors": [error_msg]}
+        raise_if_errors(
+            "fx_refresh_worker", [error_msg], {"updated": 0, "skipped": 0, "errors": [error_msg]}
+        )
 
     # ------------------------------------------------------------------
     # Build USD-pivot rows for all required pairs.
@@ -165,6 +176,7 @@ async def fx_refresh_worker(timestamp: int) -> dict:
         skipped,
         len(errors),
     )
+    raise_if_errors("fx_refresh_worker", errors, summary)
     return summary
 
 

@@ -62,7 +62,31 @@ def _fetch_time_entries(deps: AgentDeps, project_id: str) -> list[dict]:
     return result.data or []
 
 
-def _fetch_engagement_sync(deps: AgentDeps, engagement_id: str | None) -> dict:
+def _record_fetch_failure(
+    what: str,
+    exc: Exception,
+    deps: AgentDeps,
+    engagement_id: str | None,
+    errors: list[str] | None,
+) -> None:
+    """Log a failed context read with its cause and report it to the caller.
+
+    The check still degrades to an empty value so the other checks run, but a
+    health check that could not read its inputs is not a clean result: the
+    worker collects ``errors`` and fails the job (#626, PSA-10).
+    """
+    logger.warning(
+        "project_health_agent: failed to fetch %s: %s",
+        what,
+        exc,
+        extra={"tenant_id": deps.tenant_id, "engagement_id": engagement_id},
+    )
+    if errors is not None:
+        errors.append(f"engagement {engagement_id}: failed to fetch {what}: {exc}")
+
+
+def _fetch_engagement_sync(deps: AgentDeps, engagement_id: str | None, errors: list[str] | None = None
+) -> dict:
     """Fetch the parent engagement using fields that exist in the schema."""
     if not engagement_id:
         return {}
@@ -80,15 +104,13 @@ def _fetch_engagement_sync(deps: AgentDeps, engagement_id: str | None) -> dict:
             .execute()
         )
         return result.data[0] if result.data else {}
-    except Exception:
-        logger.warning(
-            "project_health_agent: failed to fetch engagement context",
-            extra={"tenant_id": deps.tenant_id, "engagement_id": engagement_id},
-        )
+    except Exception as exc:
+        _record_fetch_failure("engagement context", exc, deps, engagement_id, errors)
         return {}
 
 
-def _fetch_billing_terms_sync(deps: AgentDeps, engagement_id: str | None) -> dict:
+def _fetch_billing_terms_sync(deps: AgentDeps, engagement_id: str | None, errors: list[str] | None = None
+) -> dict:
     """Fetch billing terms for capped T&M / retainer checks."""
     if not engagement_id:
         return {}
@@ -105,16 +127,13 @@ def _fetch_billing_terms_sync(deps: AgentDeps, engagement_id: str | None) -> dic
             .execute()
         )
         return result.data[0] if result.data else {}
-    except Exception:
-        logger.warning(
-            "project_health_agent: failed to fetch billing terms",
-            extra={"tenant_id": deps.tenant_id, "engagement_id": engagement_id},
-        )
+    except Exception as exc:
+        _record_fetch_failure("billing terms", exc, deps, engagement_id, errors)
         return {}
 
 
 def _fetch_engagement_invoices_sync(
-    deps: AgentDeps, engagement_id: str | None
+    deps: AgentDeps, engagement_id: str | None, errors: list[str] | None = None
 ) -> list[dict]:
     """Fetch finalized engagement invoices used for cap/retainer drawdown."""
     if not engagement_id:
@@ -130,11 +149,8 @@ def _fetch_engagement_invoices_sync(
             .execute()
         )
         return result.data or []
-    except Exception:
-        logger.warning(
-            "project_health_agent: failed to fetch engagement invoices",
-            extra={"tenant_id": deps.tenant_id, "engagement_id": engagement_id},
-        )
+    except Exception as exc:
+        _record_fetch_failure("engagement invoices", exc, deps, engagement_id, errors)
         return []
 
 
@@ -172,6 +188,7 @@ def _sum_current_month_invoice_total(invoices: list[dict]) -> Decimal:
 async def check_project_health(
     project: dict,
     deps: AgentDeps,
+    errors: list[str] | None = None,
 ) -> list[ProjectHealthAlert]:
     """Run all health checks for a single project. Returns list of triggered alerts.
 
@@ -187,6 +204,9 @@ async def check_project_health(
         - hours_this_period (float)     — for RETAINER_FLOOR_WARNING
     deps:
         AgentDeps with tenant-scoped DB client. Time entries are fetched here.
+    errors:
+        Optional collector. Context reads that fail are appended here (the
+        affected checks are skipped); the worker uses it to fail the job.
     """
     alerts: list[ProjectHealthAlert] = []
 
@@ -200,9 +220,9 @@ async def check_project_health(
         _fetch_time_entries, deps, project_id_str
     )
     engagement, billing_terms, invoices = await asyncio.gather(
-        asyncio.to_thread(_fetch_engagement_sync, deps, engagement_id),
-        asyncio.to_thread(_fetch_billing_terms_sync, deps, engagement_id),
-        asyncio.to_thread(_fetch_engagement_invoices_sync, deps, engagement_id),
+        asyncio.to_thread(_fetch_engagement_sync, deps, engagement_id, errors),
+        asyncio.to_thread(_fetch_billing_terms_sync, deps, engagement_id, errors),
+        asyncio.to_thread(_fetch_engagement_invoices_sync, deps, engagement_id, errors),
     )
     billing_arrangement: str = str(
         project.get("billing_arrangement")

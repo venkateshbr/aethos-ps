@@ -9,6 +9,10 @@ when the previous suggestion is still pending or approved.
 
 Graceful degradation: per-project exceptions are logged and skipped
 so one bad project never stops the entire tenant sweep.
+
+#626: every failure is also collected. After the sweep has covered all tenants
+the task raises ``PeriodicJobError`` if anything failed, so the queue shows the
+job as Failed instead of Success with zero alerts (PSA-10).
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from app.agents.project_health_agent import check_project_health
 from app.agents.suggestion_writer import write_agent_suggestion
 from app.core.db import get_service_role_client
 from app.services.billing.access_policy import filter_tenants_with_write_access
+from app.workers.job_errors import raise_if_errors, summarise_errors
 from app.workers.procrastinate_app import app
 from app.workers.workflow_runs import finish_workflow_run, start_workflow_run
 
@@ -88,15 +93,20 @@ def _fetch_active_projects(db, tenant_id: str) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-async def _process_project(project: dict, deps: AgentDeps) -> int:
+async def _process_project(
+    project: dict, deps: AgentDeps, errors: list[str] | None = None
+) -> int:
     """Run health checks for a single project and write suggestions for any alerts.
 
     Returns the count of suggestions written. Exceptions are caught and logged
-    so the caller's sweep continues uninterrupted.
+    so the caller's sweep continues uninterrupted; each one is appended to
+    ``errors`` so the task can end as Failed.
     """
     written = 0
+    if errors is None:
+        errors = []
     try:
-        alerts = await check_project_health(project, deps)
+        alerts = await check_project_health(project, deps, errors)
         for alert in alerts:
             project_id_str = str(alert.project_id)
             if _is_duplicate_alert(deps.db, deps.tenant_id, project_id_str, alert.alert_type):
@@ -142,12 +152,16 @@ async def _process_project(project: dict, deps: AgentDeps) -> int:
                     alert.alert_type,
                     exc,
                 )
+                errors.append(
+                    f"project {project_id_str}: writing {alert.alert_type} alert failed: {exc}"
+                )
     except Exception as exc:
         logger.warning(
             "project_health_worker: project %s check failed: %s",
             project.get("id"),
             exc,
         )
+        errors.append(f"project {project.get('id')}: health check failed: {exc}")
 
     return written
 
@@ -166,6 +180,10 @@ def run_project_health_checks(timestamp: int) -> dict:
     tasks for any new risk alerts (deduped over 7 days).
 
     Returns a summary dict with counts for observability / alerting.
+
+    Raises:
+        PeriodicJobError: after the full sweep, when any check, suggestion
+        write or tenant sweep failed (#626).
     """
     _ = timestamp
     db = get_service_role_client()
@@ -182,6 +200,7 @@ def run_project_health_checks(timestamp: int) -> dict:
 
     total_alerts = 0
     tenants_checked = 0
+    job_errors: list[str] = []
 
     for tenant_row in tenants:
         tenant_id: str = tenant_row["id"]
@@ -198,19 +217,32 @@ def run_project_health_checks(timestamp: int) -> dict:
 
             projects = _fetch_active_projects(db, tenant_id)
 
-            alerts_for_tenant = asyncio.run(_run_tenant_checks(projects, deps))
+            tenant_errors: list[str] = []
+            alerts_for_tenant = asyncio.run(_run_tenant_checks(projects, deps, tenant_errors))
             total_alerts += alerts_for_tenant
             tenants_checked += 1
-            finish_workflow_run(
-                db,
-                workflow_id,
-                status="waiting_on_human" if alerts_for_tenant else "succeeded",
-                current_step="hitl_review" if alerts_for_tenant else "completed",
-                state_snapshot={
-                    "project_count": len(projects),
-                    "alerts_created": alerts_for_tenant,
-                },
-            )
+            state_snapshot = {
+                "project_count": len(projects),
+                "alerts_created": alerts_for_tenant,
+            }
+            if tenant_errors:
+                job_errors.extend(f"tenant {tenant_id}: {e}" for e in tenant_errors)
+                finish_workflow_run(
+                    db,
+                    workflow_id,
+                    status="failed",
+                    current_step="failed",
+                    state_snapshot={**state_snapshot, "error_count": len(tenant_errors)},
+                    error_message=summarise_errors(tenant_errors),
+                )
+            else:
+                finish_workflow_run(
+                    db,
+                    workflow_id,
+                    status="waiting_on_human" if alerts_for_tenant else "succeeded",
+                    current_step="hitl_review" if alerts_for_tenant else "completed",
+                    state_snapshot=state_snapshot,
+                )
 
         except Exception as exc:
             finish_workflow_run(
@@ -226,21 +258,27 @@ def run_project_health_checks(timestamp: int) -> dict:
                 tenant_id,
                 exc,
             )
+            job_errors.append(f"tenant {tenant_id}: sweep failed: {exc}")
 
     logger.info(
         "project_health_worker: daily sweep complete",
         extra={
             "tenants_checked": tenants_checked,
             "total_alerts_created": total_alerts,
+            "error_count": len(job_errors),
         },
     )
-    return {
+    summary = {
         "total_alerts_created": total_alerts,
         "tenants_checked": tenants_checked,
     }
+    raise_if_errors("project_health_worker", job_errors, summary)
+    return summary
 
 
-async def _run_tenant_checks(projects: list[dict], deps: AgentDeps) -> int:
+async def _run_tenant_checks(
+    projects: list[dict], deps: AgentDeps, errors: list[str] | None = None
+) -> int:
     """Async helper that processes all projects for one tenant sequentially.
 
     We keep this sequential (not gathered) to avoid hammering the DB with
@@ -248,6 +286,6 @@ async def _run_tenant_checks(projects: list[dict], deps: AgentDeps) -> int:
     """
     total = 0
     for project in projects:
-        count = await _process_project(project, deps)
+        count = await _process_project(project, deps, errors)
         total += count
     return total

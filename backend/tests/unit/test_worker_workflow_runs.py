@@ -101,7 +101,9 @@ def test_project_health_worker_records_waiting_workflow(
         }
     )
 
-    async def _run_tenant_checks(projects: list[dict[str, Any]], _deps: Any) -> int:
+    async def _run_tenant_checks(
+        projects: list[dict[str, Any]], _deps: Any, _errors: list[str]
+    ) -> int:
         assert [project["id"] for project in projects] == ["project-1"]
         return 2
 

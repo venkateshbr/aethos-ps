@@ -272,6 +272,9 @@ def test_sweep_where_a_tenant_crashes_still_raises(monkeypatch: pytest.MonkeyPat
 
     assert seen == ["tenant-1", "tenant-2"]
     assert "tenant sweep exploded" in str(exc_info.value)
+    by_tenant = {row["tenant"]: row for row in finished}
+    assert by_tenant["tenant-1"]["status"] == "failed"
+    assert by_tenant["tenant-2"]["status"] == "succeeded"
 
 
 def test_clean_sweep_returns_normally(monkeypatch: pytest.MonkeyPatch) -> None:
