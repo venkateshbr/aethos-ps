@@ -81,6 +81,18 @@ def _environment_default_int(value: str) -> int:
     return int(match.group(1))
 
 
+@pytest.mark.parametrize("dockerfile", ["Dockerfile.prod", "Dockerfile.timesheet.prod"])
+def test_public_nginx_images_deny_internal_atlas_tools(dockerfile: str) -> None:
+    frontend = _REPO_ROOT / "frontend"
+    build = (frontend / dockerfile).read_text(encoding="utf-8")
+    assert re.search(r"^COPY nginx\.conf /etc/nginx/conf\.d/default\.conf\s*$", build, re.M)
+
+    config = (frontend / "nginx.conf").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^\s*location\s+=\s+/api/v1/atlas-tools\s*\{\s*return 404;\s*\}", config)
+    # ^~ keeps later static-asset regex locations from overriding the deny.
+    assert re.search(r"(?m)^\s*location\s+\^~\s+/api/v1/atlas-tools/\s*\{\s*return 404;\s*\}", config)
+
+
 def test_hostinger_services_have_separate_bounded_queue_pool_budgets() -> None:
     services = _hostinger_services()
 
