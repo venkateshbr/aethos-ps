@@ -2,185 +2,199 @@
 
 | | |
 |---|---|
-| Date | 2026-12-31 |
+| Version | **v2, 2027-01-01.** v1 (2026-12-31) revised after owner decisions and the Vastu, Prahari and Aksha reviews on PR #670 |
 | Owner | Vishwa (orchestration) · Venk (approval) |
-| Built on | `AETHOS_PS_PLATFORM_REVIEW_2026-12-18.md`, `AETHOS_PS_FUNCTIONAL_REVIEW_2026-12-18.md`, both implementation plans, `AETHOS_PS_DECISIONS_AND_DESIGN_REGISTER_2026-12-24.md`, `ISSUE_RECONCILIATION_2026-12-25.md` |
 | Epic | #669 |
-| Status | **Draft v1.** Team reviews (Vastu, Prahari, Aksha) and the Sthira/Dhruva live reviews feed v2 |
+| Built on | `AETHOS_PS_PLATFORM_REVIEW_2026-12-18.md`, `AETHOS_PS_FUNCTIONAL_REVIEW_2026-12-18.md`, both implementation plans, `AETHOS_PS_DECISIONS_AND_DESIGN_REGISTER_2026-12-24.md`, `ISSUE_RECONCILIATION_2026-12-25.md`, W0 findings on #669 (Sthira, Dhruva, Nethra, Prahari, Aksha) |
 
-## 0. What this plan does
+## 0. Purpose
 
-The two December plans cover the whole programme (FA–FL, WS-A–WS-H) and assumed **one builder, one issue at a time** (DEC-03, DEC-04). This plan does two things:
+The December plans cover the whole programme (FA–FL, WS-A–WS-H). This plan cuts the **pilot gate**: everything that must be proved before **one real firm** runs its books on `aethos.ishirock.tech`. It assigns that gate to the team in dependency order with named owners, reviewers and exit evidence. Everything outside the gate stays in the December plans and runs after go-live.
 
-1. **Cuts a pilot gate** out of them: the smallest set of issues that must close before one real firm runs its books on `aethos.ishirock.tech`.
-2. **Assigns that gate to the team**, in parallel lanes with clear owners, reviewers and exit evidence. This replaces DEC-03 ("I build") for the pilot scope; DEC-04's order still applies after the pilot.
+## 1. Owner decisions (2027-01-01)
 
-Everything outside the gate stays in the existing plans and runs after go-live.
+| # | Decision | Chosen | Consequence for the gate |
+|---|---|---|---|
+| P-1 | Pilot data | **One real firm, single tenant, only after every gate passes** | Hold rule §2 applies |
+| P-2 | Environment (#668) | **Promote the current Supabase project (`glcljucaayeesvrsjths`) to production** | Adds the promotion and purge attestation (G0.3). Reviewers recommended a new project; this plan makes promotion demonstrably safe instead |
+| P-3 | Payments | **Stripe card payments on** | Adds #371, #502, #506, #514, #95, #637, #679 |
+| P-4 | Nous AI | **On, including AI PDF/image extraction** | Adds #498, #681, #683, #684, #507, #659, #531, #660 |
+| P-5 | Billing scope | **T&M plus capped T&M; two named approvers** | Adds #675 (cap headroom) and #672 (maker-checker; DEC-37 resolved as (a) for the pilot) |
+| P-6 | Team builds in parallel lanes | **Approved** (Venk asked for a team implementation plan). Pilot-scope exception to DEC-03 and DEC-04 only; both stand for the wider programme | §5 ordering |
+| P-7 | Model provider (DEC-41) | **Open.** Register says "deferred, free first". The gate requires option (b) before real data reaches any model | #683 blocks admission until confirmed |
 
-## 1. Current state (verified 2026-12-31)
+Out of scope for the pilot: fixed-fee, milestone and retainer billing; expense GL and reimbursement (FF); statutory tax returns (FG3); bank feeds (FL); platform-admin plane (WS-E); long-term agent memory (WS-D D4/D5); autonomy above L2; multi-currency (unless the firm needs it, which adds #638 and #639).
+
+## 2. Hold rule
+
+No real firm data of any kind (imports, uploads, invites, prompts, extraction, outbound email or payments) until **all** of:
+
+1. G0–G3 exit evidence posted on each issue and checked off on #669.
+2. Aksha signs G4 acceptance.
+3. Prahari signs the **exact** release SHA and image digests, environment, config and scope.
+4. Venk gives the admission go (G5).
+
+An early G1 PASS is containment only, not admission. Any change to build, schema, auth, routing or model provider after sign-off reruns the affected evidence.
+
+## 3. Verified state (2026-12-31 to 2027-01-01)
 
 | Item | Fact | Source |
 |---|---|---|
-| Live site | `https://aethos.ishirock.tech` → 200, served from this VPS (`srv1695814`, 76.13.208.106) via Traefik | curl, dig |
-| Running build | `ead87c4` on api, worker, frontend, timesheet. **main is `44a50ae`**: the #631 fix (#656) and the review docs (#657) are not deployed | `docker ps`, `git log` |
-| Compose | `/root/dev/aethos-ps/docker-compose.hostinger.yml`, project `aethos-ps`, network `aethos-ps-internal` | docker labels |
-| Database used by the live API | **Cloud Supabase `glcljucaayeesvrsjths`** (Tokyo pooler). Not the VPS `supabase-aethos` stack. Answers FACT-1 | container env |
-| Environment label | `ENVIRONMENT=production`, but DEC-07 calls this project dev/test. It currently holds seed and automated-test data (LIVE-05) | container env, review §11 |
-| Rate limiting | `RATE_LIMIT_BACKEND=memory` (SEC-06, #503) | container env |
-| Hermes | Dedicated host runtime `aethos-hermes-runtime.service` **active**, api_server 172.16.0.1:8643; the API reaches it via `hermes-proxy` | systemctl, env |
-| Exposed ports (#655) | `supabase-pooler` 0.0.0.0:5432/6543, `supabase-kong` 0.0.0.0:8000/8443, n8n 0.0.0.0:32768. Still open | `docker ps` |
-| Leftover disposable stack | `supabase_*_issue530_aksha_disposable` (5 containers) up 29 h. Should be torn down | `docker ps` |
-| Migrations | Deploy does not apply them (LIVE-02). Fix in PR #658 (#625), CI green, not merged | gh |
-| Hostinger API access for agents | None. Sthira has no MCP server configured | `hermes -p sthira mcp list` |
-| Open issues | 128. 56 with no `agent:` label, 46 with no `priority:`, 22 with no `status:` | GitHub API |
-| Stale open PRs | 9 for #530 green530 (#593, #597–#599, #601–#605) and 15 Dependabot PRs, including Angular 22 majors (#554–#561) that overlap the P0 Angular advisory #477 | gh |
-| Stale Kanban | `t_0da709d2` (#530 demo fix, blocked, runtime now active) and `t_6996d368` (#606 reset requirements, blocked 433 h) | kanban |
+| Live build | `ead87c4` on api, worker, frontend and timesheet; main `44a50ae` | docker, git |
+| Database | Cloud Supabase `glcljucaayeesvrsjths`, 1 tenant (seed and test data only, LIVE-05) | container env, Sthira |
+| Migrations | The DB records 99 versions through 0103 but contains DDL from later migrations; 118 files in the repo; confirmed drift (`billing_run_id`, `approved_at`) | Dhruva #630, Sthira #669 |
+| RLS | All 82 public tables have RLS enabled; none uses FORCE RLS | Dhruva |
+| Privileges | Migration 0124 (A7, #663) needs an acceptance-test correction. **#658 also claims version 0124** | Dhruva #663, Vastu |
+| Exposed ports | Pooler 5432/6543, Kong 8000/8443, n8n 32768 on 0.0.0.0 (#655) | docker |
+| Backups and PITR | Not verifiable from the server; needs a Supabase dashboard check | Sthira #666 |
+| Hermes | `aethos-hermes-runtime.service` active (172.16.0.1:8643); demo design with memory and self-written skills | systemctl, #530 |
+| Hostinger API | Token added; Sthira's read-only connector review in progress | t_15026e3d |
+| Disposable #530 test stack | Containers removed 2027-01-01; 2 volumes and the `issue530_aksha_loopback` network kept | Vishwa |
 
-## 2. Pilot definition (recommended defaults; owner to confirm, see §7)
+## 4. The pilot gate
 
-- **One pilot firm, one tenant**, real data, on a **separate production Supabase project** (#668). The current project stays dev/test (DEC-07).
-- **In scope:** clients and engagements (time-and-materials and capped T&M only); time entry and approval; invoice draft → approve → send (PDF and email) → payment (manual and Stripe card); vendor bill intake → approve → Pay Bills → settled; GL, manual journals, period lock, month-end close, standard reports; Nous chat for reads and Inbox-reviewed drafts.
-- **Out of scope for the pilot:** fixed-fee, milestone and retainer billing (FB2); expense GL and reimbursement (FF); statutory tax returns (FG3); bank feeds (FL); platform-admin plane (WS-E); long-term agent memory (WS-D D4/D5); autonomy above L2.
-- **Single currency preferred.** If the pilot firm bills or pays in foreign currency, FB6 (#638) and FB7 (#639) join the gate.
+**Build** = implementer. **Review** = independent verdict before merge or deploy. Prahari reviews every row marked 🔒.
 
-## 3. The pilot gate
+### G0 — Environment, migrations and operations (Lane: Sthira; migration owner: Dhruva)
 
-Every row is a GitHub issue. **Lane** = who builds; **Review** = independent verdict required before merge or deploy.
-
-### G0 — Environment and operations (Lane: Sthira, with Dhruva)
-
-| Issue | Item | Build | Review | Exit evidence |
+| Step | Issue | Item | Build | Review |
 |---|---|---|---|---|
-| #625 / PR #658 | Deploy applies migrations or fails | Sthira | Vastu | Deploy with a pending migration applies it; log attached |
-| — | Deploy main HEAD (#631 fix) to the current env | Sthira | Aksha smoke | `BUILD_SHA` = main HEAD |
-| #655 | Close 0.0.0.0 pooler/Kong/n8n ports (confirm owner of `supabase-aethos` first) | Sthira | Prahari | External port scan shows only 80/443/22 |
-| #668 | Pilot production environment (decision, then provision) | Sthira + Dhruva | Vastu, Prahari | Prod `/health/ready` green, empty schema diff |
-| #630 | Schema drift reconcile + diff gate | Dhruva | Vastu | Migrations-built schema = live schema |
-| #666 | Backups, PITR, restore drill | Sthira + Dhruva | Aksha | Drill timings and row counts posted |
-| #667 | Uptime, error tracking, alert delivery (free/OSS stack) | Sthira | Prahari | Three forced failures alert in < 5 min |
-| #629 | API worker exit reason + restart alert | Sthira | — | Killed worker logs its reason |
-| #634 | Tag and purge test tenants; no test runs against prod | Sthira | Aksha | No test tenant left after CI |
-| (Kanban) | Hostinger API MCP for Sthira; tear down the disposable #530 stack | Sthira | — | MCP tools listed; containers gone |
+| G0.1 | #630 | **First:** read-only schema inventory; reconciliation migration; verified, target-specific baseline that covers the known drift | Dhruva | Vastu |
+| G0.2 | #625 / PR #658 | Corrected applier: atomic baseline and checkpoints, verified target, release receipt tied to the exact deployment (Vastu's requested changes). Dhruva assigns distinct, ordered migration versions for #658, #663, #674 and every G3 migration **before** any merge | Sthira | Vastu, Prahari 🔒 (migrator privileges) |
+| G0.3 | #668 | **Promotion of the current project to production** (checklist below) | Sthira + Dhruva | Prahari 🔒, Vastu |
+| G0.4 | #655 | Close public pooler, Kong and n8n ports | Sthira | Prahari 🔒 |
+| G0.5 | #666 | Agreed RPO/RTO; PITR on; isolated DB + Storage restore drill with app tie-out | Sthira + Dhruva | Aksha |
+| G0.6 | #667, #629 | Uptime, error tracking and alerts (free/OSS); worker exit reason | Sthira | Prahari |
+| G0.7 | #634 | Test tenants tagged; no CI or test runs against production | Sthira | Aksha |
+| G0.8 | — | Release pinning: every deploy names a release SHA and image digests (not "main HEAD"); rollback rehearsed | Sthira | Vastu |
+| G0.9 | (card) | Hostinger API connector for Sthira: an operator convenience, not a pilot dependency | Sthira | — |
 
-### G1 — Security containment, WS-A (Lane: Karya + Sutra + Dhruva; Prahari reviews every item)
+**G0.3 promotion checklist** (this replaces "new project"; every line needs evidence on #668):
+1. Backup and PITR confirmed **before** any purge (G0.5 first).
+2. Schema reconciled (G0.1) and the applier proven (G0.2).
+3. Purge every test artefact: Auth users and sessions, tenant rows, queue jobs, storage objects, webhooks, logs. Dhruva posts a row-count attestation per table showing zero non-system rows.
+4. Rotate every key: JWT signing keys (asymmetric), anon and service-role keys, DB password, storage keys, webhook secrets. Revoke every old CI, test and agent credential.
+5. Create a **new dev/test Supabase project** for CI (FA1/FA2), Playwright and demos. Dev credentials and runners must not be able to reach production.
+6. Separate Compose project and routing for any dev hostname, including timesheet; separate workers and queues, integration credentials, and Hermes home and provider credentials.
+7. Verify target identity for the API, worker and migrator against production.
+8. Once real writes begin, traffic never fails back onto a dev database. Rehearse route failback separately from DB recovery.
+9. ADR for DS-26 (environments and CI), approved by Vastu.
 
-| Issue | Item | Build |
-|---|---|---|
-| #659 | A2 Hermes runtime lockdown (built-in toolsets off, aethos MCP only, scoped paths, pinned) | Sutra |
-| #531 | A3 `store: false`; pass the last N turns from `chat_messages`; purge the host store | Karya |
-| #660 | A4 PII masking at the Hermes adapter and broker | Karya |
-| #661 | A5 nginx 404 on `/api/v1/atlas-tools/` | Sthira |
-| #662 | A6 remove committed credentials; rotate accounts | Prahari |
-| #663 | A7 migration 0124 privilege revokes | Dhruva |
-| #664 | A8 privilege checks on documents, billing portal, escalate | Karya |
-| #564 | A9 guides behind auth (DEC-31: all roles, filtered; recommended) | Rupa + Karya |
-| #665 | A10 fail startup on empty secrets | Karya |
-| #503 | Rate limit on chat and broker; `RATE_LIMIT_BACKEND=supabase` | Karya |
-| #477 | Angular security advisories (decide 20.x patch vs 22 major; triage #554–#561) | Rupa |
-
-**G1 exit:** the two-direction isolation probe passes on the host and through the API (tenant A cannot retrieve tenant B's chat, tool results or session tokens), and Prahari posts a PASS verdict.
-
-### G2 — Tests that guard the product, FA (Lane: Aksha + Sthira)
+### G1 — Security containment (Lane: Karya, Sutra, Dhruva, Rupa; all 🔒)
 
 | Issue | Item | Build |
 |---|---|---|
-| #619 | FA1 Playwright in CI against a real stack (dev project, queued runs, own tagged tenant) | Aksha + Sthira |
-| #620 | FA2 `tests/api` in CI + missing domains | Aksha + Karya |
-| #621 | FA3 real billing-arrangement tests (T&M and capped T&M must pass; others xfail with issue link) | Karya |
+| #659, #531, #660, #661 | **One tested Hermes boundary:** A2 runtime lockdown (pinned; no host memory, search, skill authoring or generic tools; approved MCP tool names only; read-only versioned skills; purge old profile state), A3 `store:false` with Aethos-owned turn context, A4 masking, A5 nginx block. Hermes stays dark for real data until all four pass together | Sutra (#659), Karya (#531, #660), Sthira (#661) |
+| #683 | Approved provider allowlist for **all** real-data model calls (Hermes, basic runtime, extraction, workers); no free fallback | Sutra + Karya |
+| #498, #681 | Scanned-document masking; upload hardening (caps, validation, malware scan, private storage) | Karya + Sthira |
+| #684, #536, #615 | Bounded Nous: one authorization model, turn-bound tool sessions, injection defences, drafts only | Sutra + Karya |
+| #662 | Remove committed credentials; rotate | Prahari |
+| #663 | A7 privilege revokes (with the corrected acceptance test) | Dhruva |
+| #664, #673 | A8 privilege checks; B1 journal, period and close privileges | Karya |
+| #671, #665, #569 | B5 auth hardening, fail on empty secrets, invites and recovery (no plaintext password or link), signup off, MFA | Karya (+ Rupa for UI) |
+| #378, #505 | Tenant membership and employee firewall (pilot slice: API + RLS + storage + tools); tenant filters in service-role queries | Karya + Dhruva |
+| #564, #680, #477 | Guides behind auth; CSP, headers and token storage; Angular advisories | Rupa (+ Sthira, Karya) |
+| #503, #682 | Distributed rate limits (chat, broker, auth, uploads, public links); CSV formula neutralisation | Karya |
+
+**G1 exit:** Prahari's two-direction isolation contract on #669 passes on host and API (tenant A↔B, same-tenant different user and role, stale and revoked grants), plus a signed-in approved-provider Hermes read and a reviewed draft in the same traced turn.
+
+### G2 — Test gates in CI (Lane: Aksha + Sthira; against the **dev** project from G0.3 step 5)
+
+| Issue | Item | Build |
+|---|---|---|
+| #619 | FA1 Playwright against a real dev stack, queued runs, tagged tenants; only after dev-project migration and fixture safety are proved | Aksha + Sthira |
+| #620 | FA2 API tests in CI | Aksha + Karya |
+| #621 | FA3 real billing-arrangement tests (T&M and capped T&M must pass) | Karya |
 | #623 | FA5 golden-ledger property tests | Dhruva + Karya |
-| #624 | FA6 skip count published and guarded | Aksha |
-| #626, #627, #628 | FA7b/c/d (already `agent:karya`) | Karya |
-| #632, #633 | FA7i action-less escalations, FA7k seed FX | Karya |
+| #624 | FA6 skip count guarded | Aksha |
+| #626, #627, #628, #632, #633 | FA7b/c/d/i/k | Karya |
 
-**G2 exit:** a PR that reintroduces the Pay Bills or public-invoice defect fails CI.
+**G2 exit:** every applicable required check (API, browser, billing, golden-ledger invariants, authorization matrix) is mandatory on main. Proof: a PR that reintroduces a known defect fails.
 
-### G3 — Pilot-scope correctness (Lane: Karya backend, Rupa frontend, Dhruva migrations)
+### G3 — Pilot-scope correctness (Lanes: Karya backend, Rupa frontend, Dhruva SQL)
 
-| Issue | Item | Build | Why it gates the pilot |
-|---|---|---|---|
-| #644 | FC1 engagement/project activation and edit | Karya + Rupa | Without it, new work cannot be billed (functional blocker 1) |
-| #635 | FB1 invoice-line sources, billed-once | Karya + Dhruva | Prevents double billing (blocker 2) |
-| #636 | FB3 draft endpoints must not write | Karya | Same path as FB1 |
-| #631 | FA7h send requires approved (code merged) + reset | Karya | Reset applies to the dev tenant only; prod starts clean |
-| #645 | FC2 Pay Bills confirm, cancel, resume | Rupa + Karya | No bill can reach paid today (blocker 6) |
-| #649 | FC6 public invoice fields + thanks route | Rupa | Client sees blank totals today |
-| #516 | FD2 invoice PDF and email (Resend) | Karya + Rupa | A firm must be able to send an invoice |
-| #640, #641 | FB9a tax on net base; FB9b revenue account per line | Karya | Wrong tax and revenue posting |
-| #643 | FB9d remove `update_rate_card` tool | Karya | Tool writes to a non-existent structure |
-| #504, #500 | Posted-journal delete guard; period lock at API for invoices, bills, payments | Dhruva + Karya | Real books must be immutable once posted |
-| #567 | FC4 Inbox: no silent no-ops; alerts acknowledge | Karya + Rupa | The Inbox is the control point for every Nous draft |
-| #507 | Chat card "Edit" silently approves | Rupa | HITL control defect |
-| #569 | Password recovery and emailed invites | Karya + Rupa | Pilot users must be able to join and recover access |
-| #637 | FB4 refunds persist (if Stripe card payments in pilot) | Karya | Refund leaves an invoice paid with the ledger reversed |
-| #95 | Stripe Connect client id placeholder (if card payments in pilot) | Sthira | Connect onboarding fails today |
-| #638, #639 | FB6, FB7 FX (only if multi-currency) | Karya | AP and FX misstatement |
+| Issue | Item | Build |
+|---|---|---|
+| #644 | FC1 engagement/project activation and edit | Karya + Rupa |
+| #635 | FB1 invoice-line sources; billed-once; atomic claim; previews do not reserve | Karya + Dhruva |
+| #636 | FB3 draft endpoints do not write | Karya |
+| #675 | FB2 capped-T&M headroom | Karya + Dhruva |
+| #516, #649 | Invoice PDF + Resend email; public invoice DTO; thanks route; revocable, expiring public links. **One owner** across both: Karya (API/PDF), Rupa (UI) | Karya + Rupa |
+| #631 | Send requires approved (merged; dev-tenant reset only) | Karya |
+| #640, #641, #643 | Tax on net base; revenue account per line; remove `update_rate_card` tool | Karya |
+| #504, #674, #500 | Posted-record immutability in the DB (C1) → period lock in DB and API (409 before side effects, race-safe) | Dhruva → Karya |
+| #676 | FB5 one journal per business event (idempotent, atomic) | Karya + Dhruva |
+| #678 | FE1 ledger aggregation in SQL (no page truncation) | Dhruva + Karya |
+| #677 | FB8 accruals/revaluation: **recommend OFF for the pilot** | Karya |
+| #517 | Void and credit notes (the approved correction path) | Karya + Rupa |
+| #645, #377, #672 | Pay Bills confirm/cancel/resume; atomic batches, no double settlement; two-approver maker-checker | Rupa + Karya |
+| #371, #502, #506, #637, #679, #95, #514 | Stripe: amount-aware settlement, idempotency keys, Connect state nonce, refunds, clearing account and payout reconciliation, Connect client id, live publishable key | Karya (+ Sthira for #95, #514 config) |
+| #567, #507 | Inbox: no silent no-ops; chat Edit does not approve | Karya + Rupa |
+| #648 | Collections email bound to the verified billing recipient and open balance (SEC-04); otherwise collections off | Karya |
+| #508 | Money arithmetic without floating point in the UI | Rupa |
 
-**Decisions these items wait on (register P1):** DEC-17 control accounts (FA7j), DEC-19 missing tax, DEC-22 Stripe clearing, DEC-28 ERP time approval, DEC-34 and DEC-37 roles and maker-checker, DEC-41 model provider (see §7).
+Still-open accounting policy decisions that G3 waits on (accountant review): DEC-17 control accounts (FA7j), DEC-19 missing tax, DEC-22 is resolved as (a) for #679, DEC-28 ERP time approval, DEC-34 roles. Nethra raises these with Venk on #669.
 
-### G4 — Pilot acceptance (Lane: Aksha; Nethra owns criteria)
+### G4 — Acceptance (Lane: Aksha; criteria: Nethra)
 
-1. Nethra writes the pilot PRD on the epic: persona list, in-scope flows, success metrics, support model, exit criteria.
-2. Aksha builds the pilot acceptance suite: every in-scope flow as a Playwright spec with no mocked calls, plus the Nous prompts for those flows. Repurpose #606 (QA gate) for this; retire its all-tenant reset scope.
-3. Run on the production environment against a fresh pilot tenant, then delete that tenant and provision the real one.
-4. Detection queries D1–D10 (functional plan §15) return nothing after the acceptance run.
-5. Go/no-go: Vishwa compiles the evidence; Venk approves.
+1. The pilot PRD (Nethra, #669) is frozen before G3 starts, with AC-01 to AC-06.
+2. Full no-mock acceptance runs on a **disposable, production-equivalent stack** (same release digests and config, test provider accounts, Stripe test mode, approved model provider), with explicit teardown. Aksha's outline on #606 has 13 spec and prompt pairs.
+3. Detection queries D1–D10 have **expected results per query** (D7 inventory/FX, D8 counts and D9 status counts deliberately return rows), proved with known outcomes and fault injection, not an empty tenant.
+4. On production: only an authorised, bounded, read-only smoke of the exact release and target. No routine CI and no external financial effects.
 
-## 4. Waves and dependencies
+### G5 — Admission (Venk)
+
+Evidence pack compiled by Vishwa: G0–G4 PASS with an assessor and receipt per row; Prahari release sign-off; firm authorisation; onboarding and opening-balance tie-out procedure (greenfield firm or accountant-approved migration); data retention, export and exit (#522 minimum); incident and on-call owner within Singapore weekday hours. Venk approves, then the real tenant is provisioned.
+
+## 5. Order and dependencies
+
+Single ordered list. Items on the same line can run in parallel. Arrows are hard dependencies.
 
 ```
-Wave 0 (now)        read-only reviews: Sthira (deploy, Hostinger MCP, DB ops), Dhruva (live DB §9 + drift),
-                    Nethra (pilot PRD), Vastu/Prahari/Aksha (this plan)
-                    quick wins: merge #658 → deploy main; #661 A5; #662 A6; #655 ports; teardown disposable stack
-Wave 1              G1 WS-A (rest) ─┐
-                    G0 #668 env, #666, #667, #630 ─┼─► isolation probe + Prahari PASS
-                    G2 FA1/FA2/FA6 ─┘
-Wave 2              G3 pilot correctness (needs G2 CI live so fixes stay fixed)
-                    #644 → #635/#636 → #516; #645, #649 in parallel (Rupa); #504/#500 (Dhruva)
-Wave 3              G4 acceptance on prod env → go/no-go → onboard pilot firm
-Wave 4 (post-pilot) remaining FB/FC, WS-B, WS-C, WS-D, WS-E, WS-F per DEC-04 order
+W1  #630 inventory ─► migration versions assigned (Dhruva) ─► #658 fixed ─► first migration-enabled deploy (pinned SHA)
+    #655 · #662 · #661 · #666 PITR/backup check · #667 · #683 provider policy (after P-7)
+    #659 + #531 + #660 (one Hermes boundary) · #671/#665 · #664/#673 · #663 · #680 · #477
+W2  G0.3 promotion (needs #666 backup, #630, #658) ─► new dev project ─► #619/#620 CI on dev
+    #378/#505 · #681/#498 · #684/#536/#615 · #503/#682 · #569 · #564
+    G1 isolation probe + Prahari containment PASS
+W3  #644 ─► #635 ─► #636 ─► #675 ─► #516/#649
+    #504 ─► #674 ─► #500 ─► #676 ─► (#640, #641) and #645/#377/#672 final integration
+    #678 · #677 · #517 · #567/#507 · #648 · #643 · #508
+    Stripe chain: #502 ─► #371 ─► #679 ─► #637 ; #95/#514 config
+W4  G4 disposable acceptance ─► prod read-only smoke ─► Prahari release sign-off ─► G5 Venk admission
+W5  post-pilot: remaining FB/FC, WS-B/C/D/E/F per DEC-04
 ```
 
-Hard rules:
-- **No real firm data before G0 #668, G1 exit, #666 drill and Prahari PASS.** (Restates the review's own rule: WS-A must be complete before real tenant data.)
-- Issues that share files or an API contract run in sequence: #644 → #635 → #636 → #516 (invoices service); #504 → #500 (journal guards).
-- Every deploy goes through Sthira; every deploy card checks `BUILD_SHA` = main HEAD. Do not merge test-only PRs mid-deploy.
-- Every reviewer posts a verdict (approve / request changes). A completed FAIL review is not approval.
+**Shared files and contracts: one owner, serial merges**
+- Invoices service and OpenAPI: #644 → #635 → #636 → #675 → #516 (owner Karya). Freeze the generated API contract (FA4 #622) before Rupa builds against it.
+- Journal and posting layer: #504 → #674 → #500 → #676 (SQL owner Dhruva, service owner Karya). #640, #641, #645 and #679 integrate only after #500 and #676 are stable.
+- Broker and Hermes adapter: #659, #531, #660, #684 and #615 land as one reviewed stack (owner Sutra; Karya for adapter code).
+- Migrations: Dhruva owns version numbers and ordering for every migration in the gate.
+- Public invoice surface (`/p/:token`, DTO, PDF authorisation): #516 and #649 share one owner.
 
-## 5. Team routing
+**Capacity.** Karya is on about 35 of the gate items. The plan moves SQL to Dhruva, agent-runtime work to Sutra and config to Sthira, but Karya remains the critical path. Expect W3 to be the longest wave. Nethra and Vishwa re-size after W1 to set a pilot date.
+
+## 6. Team routing
 
 | Member | Pilot responsibility |
 |---|---|
-| **Sthira** | G0 owner: deploys, Hostinger MCP, env #668, ports, backups, monitoring, CI stack for FA1 |
-| **Dhruva** | Live DB checks, A7, drift #630, journal guards #504, migrations for FB1, backup drill with Sthira |
-| **Karya** | Backend for G1 and G3 |
-| **Rupa** | Frontend for G3 (FC2, FC6, FC1 UI, #507, #564 UI, invites UI), Angular #477 |
-| **Sutra** | Hermes runtime lockdown #659; Langfuse tracing for Hermes turns (#610/#532) after the gate |
-| **Prahari** | Reviewer of record for all G1 items and #655/#668; implements #662 |
-| **Aksha** | G2 CI test gates; G4 acceptance suite; triages the issues stuck in `status:in-qa` (#353–#357, #365, #530, #550, #595) |
-| **Nethra** | Pilot PRD and owner questions on the epic |
-| **Vastu** | Architecture review of this plan, #658, #668 and the FB1 data model |
-| **Vakya** | Prompt-library updates for in-scope flows; eval cases for G4 |
-| **Chitra** | Only if the pilot needs UX changes beyond the listed fixes |
+| **Sthira** | G0 lane: applier fix, promotion execution, ports, backups, monitoring, release pinning, CI infra, #661, #95/#514 config |
+| **Dhruva** | Migration owner; #630, #663, #674, #504, FE1, FB5 SQL, promotion purge attestation |
+| **Karya** | Backend for G1 and G3 (critical path) |
+| **Rupa** | Frontend for G1 and G3; #680, #564, #477, #645, #649, #508 |
+| **Sutra** | Hermes boundary #659, provider policy #683, bounded Nous #684 |
+| **Prahari** | Reviewer of record for every 🔒 row; #662; release sign-off |
+| **Aksha** | G2 CI gates; G4 acceptance; `status:in-qa` triage (done in W0) |
+| **Nethra** | PRD freeze, accounting policy questions, firm onboarding requirements |
+| **Vastu** | Architecture reviews: #658, #668/DS-26 ADR, FB1/C1 data model, Hermes boundary |
+| **Vakya** | Prompt library and eval cases for in-scope Nous flows |
 
-## 6. Issue hygiene applied 2026-12-31
+Every reviewer posts a verdict. A completed FAIL review is not approval. Every deploy is done by Sthira against a pinned release.
 
-- Filed the missing WS-A items: #659 (A2), #660 (A4), #661 (A5), #662 (A6), #663 (A7), #664 (A8), #665 (A10).
-- Filed pilot ops items: #666 (backups), #667 (monitoring), #668 (pilot environment).
-- Added `agent:sutra` label (Sutra had none).
-- Gate issues get `priority:P0` (G0, G1) or `priority:P1` (G2, G3) and an `agent:` label. Non-gate review issues get `priority:P2`. Every open issue gets a `status:` label (default `status:triage`).
-- Still owner-only or later: old umbrella epics #278, #368, #572, #573, #574 (recommend closing as superseded by this epic and the December plans); 9 stale green530 PRs (recommend closing; #530's runtime is live via the host service); #95 needs the deployed env checked.
+## 7. Issues added for v2 (2027-01-01)
 
-## 7. Decisions needed from Venk
-
-| # | Decision | Recommendation | Blocks |
-|---|---|---|---|
-| P-1 | Pilot data: one real firm, or demo data only | One real firm, single tenant | Whole gate. Demo-only would drop #668 and #666 from the gate |
-| P-2 | Pilot environment (#668) | New Supabase project for production; current project stays dev/test (keeps DEC-07) | G0, G4 |
-| P-3 | Pilot scope | §2 defaults (T&M + capped T&M, AP, GL/close, Nous reads and drafts) | G3 list |
-| P-4 | Model provider for real data (DEC-41) | Paid models with no-training, no-retention terms before any real data; free chain stays on dev | G1 exit |
-| P-5 | Team builds in parallel lanes (replaces DEC-03 for the pilot) | Yes | Wave 1 start |
-| P-6 | Card payments (Stripe Connect) in the pilot | Yes if the firm wants card collection; otherwise bank-transfer PDF only (DEC-29) | #95, #637 |
-| P-7 | Target pilot date | Set after the Wave 0 reviews give sizing | Calendar |
+#671 B5 auth · #672 B2 maker-checker · #673 B1 privileges · #674 C1 DB immutability · #675 FB2 capped T&M · #676 FB5 journals · #677 FB8 accruals · #678 FE1 SQL aggregation · #679 Stripe clearing · #680 web hardening · #681 upload hardening · #682 CSV formulas · #683 provider allowlist · #684 bounded Nous.
+Brought into the gate from the backlog: #371, #377, #378, #498, #502, #505, #506, #508, #514, #517, #536, #615, #648.
 
 ---
 
