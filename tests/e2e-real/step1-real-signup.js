@@ -11,6 +11,7 @@
  * Runs HEADED so a watching human can see what's happening.  ~30s end-to-end
  * when Stripe's iframe loads cleanly.
  */
+const { randomBytes } = require('node:crypto');
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -18,8 +19,8 @@ const { FRONTEND, API, SCREENSHOT_DIR, shotPath, writeEvidence } = require('./he
 
 const TS = Date.now();
 const EMAIL = `aksha-real1-${TS}@aethos-qa.dev`;
-const PASSWORD = 'Aksha-real1-2026!';
-const NEW_PASSWORD = 'Aksha-real1-NEW-2026!';
+const PASSWORD = `Qa!7${randomBytes(24).toString('hex')}`;
+const NEW_PASSWORD = `Qa!7${randomBytes(24).toString('hex')}`;
 const TENANT_NAME = `Aksha Real1 ${TS}`;
 const COUNTRY = 'US';
 
@@ -34,13 +35,12 @@ const evidence = (name, content) =>
 
 async function captureStorage(page) {
   return page.evaluate(() => {
-    const ls = {};
-    try { Object.keys(localStorage).forEach((k) => (ls[k] = localStorage.getItem(k))); } catch (e) {}
+    const localStorageKeys = Object.keys(localStorage);
     return {
       url: window.location.href,
       pathname: window.location.pathname,
       title: document.title,
-      localStorage: ls,
+      localStorageKeys,
       bodyText: document.body.innerText.substring(0, 600),
     };
   });
@@ -99,7 +99,7 @@ async function main() {
     const u = resp.url();
     if (u.includes('/api/v1/auth/signup') || u.includes('/api/v1/billing/')) {
       try {
-        signupResponses.push({ url: u, status: resp.status(), body: (await resp.text()).substring(0, 1200) });
+        signupResponses.push({ url: u, status: resp.status(), method: resp.request().method() });
       } catch (e) {}
     }
   });
@@ -118,7 +118,7 @@ async function main() {
     id: 'signup-step1',
     name: 'submit_account_form',
     landed_on_step2: !!(await page.locator('text=Pick a plan').count()),
-    has_token: !!Object.keys(step1State.localStorage).find((k) => /aethos_token|sb-/.test(k)),
+    has_token: !!step1State.localStorageKeys.find((k) => /aethos_token|sb-/.test(k)),
     visible_text_excerpt: step1State.bodyText.substring(0, 200),
   });
 
@@ -163,8 +163,8 @@ async function main() {
   await page.screenshot({ path: shot('08-post-trial-app') });
 
   const finalState = await captureStorage(page);
-  const tokenKey = Object.keys(finalState.localStorage).find((k) => k === 'aethos_token');
-  const supabaseSession = Object.keys(finalState.localStorage).find((k) => /sb-.*-auth-token/.test(k));
+  const tokenKey = finalState.localStorageKeys.find((k) => k === 'aethos_token');
+  const supabaseSession = finalState.localStorageKeys.find((k) => /sb-.*-auth-token/.test(k));
   const tokenPresent = !!(tokenKey || supabaseSession);
   const landedOnApp = finalState.pathname.startsWith('/app/');
 
@@ -181,10 +181,6 @@ async function main() {
   evidence('signup-network.json', JSON.stringify(signupResponses, null, 2));
   evidence('final-app-state.json', JSON.stringify(finalState, null, 2));
 
-  // Save the JWT for Steps 2-6 (API-driven).
-  const jwt = tokenKey ? finalState.localStorage[tokenKey] : null;
-  if (jwt) evidence('tenant-a-jwt.txt', jwt);
-  evidence('tenant-a-creds.json', JSON.stringify({ email: EMAIL, password: PASSWORD, new_password: NEW_PASSWORD, tenant_name: TENANT_NAME }, null, 2));
 
   // STOP HERE if we never landed on /app — the rest depends on the JWT.
   if (!landedOnApp) {

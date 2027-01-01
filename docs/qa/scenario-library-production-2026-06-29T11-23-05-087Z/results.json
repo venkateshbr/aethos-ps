@@ -19,17 +19,14 @@
       },
       "owner": {
         "email": "prod-t1-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T1-Owner-2026!",
         "tenantId": "cc5a95c9-a4ba-4542-8573-fceca3ace26f"
       },
       "employee": {
         "email": "prod-t1-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T1-Employee-2026!",
         "employeeId": "99ee9e47-1e5f-453f-853e-6df1b49f2a4d"
       },
       "erpUser": {
         "email": "prod-t1-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T1-Manager-2026!",
         "role": "manager",
         "tenantUserId": "d3b6e796-1bec-40e7-b4dd-e91c67327e2b"
       },
@@ -241,17 +238,14 @@
       },
       "owner": {
         "email": "prod-t2-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T2-Owner-2026!",
         "tenantId": "72e4346c-adfd-46b2-a89f-1322e7f918e6"
       },
       "employee": {
         "email": "prod-t2-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T2-Employee-2026!",
         "employeeId": "d31415b9-858f-4b0e-b762-5deb83c16649"
       },
       "erpUser": {
         "email": "prod-t2-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T2-Manager-2026!",
         "role": "manager",
         "tenantUserId": "5782b3d9-412d-4d56-bb12-93c8aa3ff348"
       },
@@ -403,17 +397,14 @@
       },
       "owner": {
         "email": "prod-t3-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T3-Owner-2026!",
         "tenantId": "014909ad-505e-4ea0-af83-3e9aac4b661a"
       },
       "employee": {
         "email": "prod-t3-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T3-Employee-2026!",
         "employeeId": "cb149495-077c-4b77-a248-e577cea5f8d8"
       },
       "erpUser": {
         "email": "prod-t3-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T3-Manager-2026!",
         "role": "manager",
         "tenantUserId": "94046f0e-5c94-4621-b1b5-cc242f6a3853"
       },
@@ -565,17 +556,14 @@
       },
       "owner": {
         "email": "prod-t4-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T4-Owner-2026!",
         "tenantId": "ad66506d-fc37-45f5-93ab-a98b8188076a"
       },
       "employee": {
         "email": "prod-t4-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T4-Employee-2026!",
         "employeeId": "bcecabd0-47a9-4015-854e-153bb70d8c25"
       },
       "erpUser": {
         "email": "prod-t4-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T4-Manager-2026!",
         "role": "manager",
         "tenantUserId": "ed21c790-4972-4042-9413-b871b8eb267c"
       },
@@ -727,17 +715,14 @@
       },
       "owner": {
         "email": "prod-t5-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T5-Owner-2026!",
         "tenantId": "f6802da4-db0d-4592-bd21-d795af8ee401"
       },
       "employee": {
         "email": "prod-t5-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T5-Employee-2026!",
         "employeeId": "d3e15cf5-dafb-423d-bbd5-3a35d1529464"
       },
       "erpUser": {
         "email": "prod-t5-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T5-Manager-2026!",
         "role": "manager",
         "tenantUserId": "3e96a5cd-b43b-4871-9f81-d27430503122"
       },
@@ -889,17 +874,14 @@
       },
       "owner": {
         "email": "prod-t6-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T6-Owner-2026!",
         "tenantId": "9d76adfa-cfe5-4a14-8ec5-2e564ecbc17f"
       },
       "employee": {
         "email": "prod-t6-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T6-Employee-2026!",
         "employeeId": "20e276c2-58a1-4d2f-b2e8-b4f00089aac8"
       },
       "erpUser": {
         "email": "prod-t6-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T6-Manager-2026!",
         "role": "manager",
         "tenantUserId": "bc6ae2d4-4927-4b78-b317-3e9662f0d861"
       },
@@ -1051,17 +1033,14 @@
       },
       "owner": {
         "email": "prod-t7-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T7-Owner-2026!",
         "tenantId": "bac8461d-04e8-4022-82ac-62fd460c2dfc"
       },
       "employee": {
         "email": "prod-t7-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T7-Employee-2026!",
         "employeeId": "967fe3f3-1bc2-4f71-9475-5e903d4f43ef"
       },
       "erpUser": {
         "email": "prod-t7-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T7-Manager-2026!",
         "role": "manager",
         "tenantUserId": "36eae3d6-e118-486d-aaf0-a561c62f5785"
       },
@@ -1213,17 +1192,14 @@
       },
       "owner": {
         "email": "prod-t8-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T8-Owner-2026!",
         "tenantId": "f1f078bb-4f0f-492c-b3d7-86654aeaf701"
       },
       "employee": {
         "email": "prod-t8-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T8-Employee-2026!",
         "employeeId": "d11d666b-575e-497c-9b1a-b7c4580aadca"
       },
       "erpUser": {
         "email": "prod-t8-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T8-Manager-2026!",
         "role": "manager",
         "tenantUserId": "05d094a8-3f1d-4541-b5ba-42984c41ee37"
       },
@@ -1375,17 +1351,14 @@
       },
       "owner": {
         "email": "prod-t9-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T9-Owner-2026!",
         "tenantId": "72156db1-7c77-494f-b0fe-ccd368526536"
       },
       "employee": {
         "email": "prod-t9-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T9-Employee-2026!",
         "employeeId": "ee989902-181e-4878-b70f-25e244bd4e55"
       },
       "erpUser": {
         "email": "prod-t9-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T9-Manager-2026!",
         "role": "manager",
         "tenantUserId": "e447dc57-eb05-499d-97be-f0ad7dc27247"
       },
@@ -1537,17 +1510,14 @@
       },
       "owner": {
         "email": "prod-t10-2026-06-29t11-23-05-owner@aethos-qa.dev",
-        "password": "Aethos-T10-Owner-2026!",
         "tenantId": "5cdd8b50-e257-40df-85cd-d8d5ec3902b9"
       },
       "employee": {
         "email": "prod-t10-2026-06-29t11-23-05-employee@aethos-qa.dev",
-        "password": "Aethos-T10-Employee-2026!",
         "employeeId": "d602e6c8-606c-4c12-9c33-fe0be06ea236"
       },
       "erpUser": {
         "email": "prod-t10-2026-06-29t11-23-05-manager@aethos-qa.dev",
-        "password": "Aethos-T10-Manager-2026!",
         "role": "manager",
         "tenantUserId": "f9720c6c-17bb-418c-8fa9-25fee1abea8a"
       },
