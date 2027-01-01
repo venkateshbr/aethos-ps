@@ -1,0 +1,82 @@
+# Complete pilot profile; replace, do not merge with the demo profile.
+# Provider values must come from the approved #683 route, not the demo fallback.
+model:
+  provider: custom
+  default: '${AETHOS_HERMES_MODEL}'
+  base_url: '${AETHOS_HERMES_MODEL_BASE_URL}'
+  api_key: '${AETHOS_HERMES_MODEL_KEY}'
+  api_mode: chat_completions
+fallback_providers: []
+
+# v1.1.2: [] is no tools (including MCP); [aethos] is only this MCP server.
+platform_toolsets:
+  api_server: [aethos]
+  cli: []
+  cron: []
+  webhook: []
+  kanban: []
+
+# Explicitly disable the built-in deferred-tool lookup and dispatch wrappers.
+tools:
+  tool_search:
+    enabled: 'off'
+  connectors:
+    enabled: false
+model_catalog:
+  enabled: false
+
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+  provider: ''
+curator:
+  enabled: false
+checkpoints:
+  enabled: false
+auxiliary:
+  background_review:
+    enabled: false
+plugins:
+  enabled: []
+
+# Versioned skill content may be read/injected, not edited or loaded by a tool.
+skills:
+  auto_load:
+    - aethos-finance-ops-manager
+    - aethos-audit-evidence
+
+mcp_servers:
+  aethos:
+    command: /opt/aethos-hermes-runtime/venv/bin/python
+    args: [-B, /opt/aethos-hermes-runtime/aethos_mcp_server.py]
+    env:
+      AETHOS_INTERNAL_API_URL: '${AETHOS_INTERNAL_API_URL}'
+      AETHOS_HERMES_TOOL_TOKEN: '${AETHOS_HERMES_TOOL_TOKEN}'
+      AETHOS_TOOL_TIMEOUT_SECONDS: '30'
+    timeout: 45
+    sampling:
+      enabled: false
+    tools:
+      resources: false
+      prompts: false
+      include:
+        - aethos_documents_intake_read_pack
+        - aethos_documents_audit_read_pack
+        - aethos_cosec_reminders_read_pack
+        - aethos_engagements_list
+        - aethos_engagements_structure_read_pack
+        - aethos_finance_ar_aging
+        - aethos_finance_ap_aging
+        - aethos_finance_wip
+        - aethos_delivery_resource_read_pack
+        - aethos_finance_ops_snapshot
+        - aethos_finance_ops_control_room
+        - aethos_operational_health_read_pack
+        - aethos_approval_controls_read_pack
+        - aethos_finance_ops_run_check
+        - aethos_o2c_collections_read_pack
+        - aethos_p2p_payment_risk_read_pack
+        - aethos_r2r_management_pack_read_pack
+        - aethos_r2r_accounting_decision_trail_read_pack
+        # Sole draft candidate; broker must retain approval/RBAC/turn-binding gates.
+        - aethos_finance_ops_create_action_plan
