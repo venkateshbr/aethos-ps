@@ -1,0 +1,10 @@
+[Unit]
+Description=Aethos Hermes pilot volatile profile
+StopWhenUnneeded=yes
+
+[Mount]
+What=tmpfs
+Where=/var/lib/aethos-hermes-runtime/profile
+Type=tmpfs
+# Host service UID/GID verified via stat. Do not reuse without checking IDs.
+Options=mode=0700,uid=999,gid=987,size=256M,nr_inodes=32768,nodev,nosuid,noexec,noswap
