@@ -16,10 +16,12 @@ migration); the JWKS fetch is monkeypatched so no network is required.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
 
+import httpx
 import jwt as pyjwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -38,8 +40,10 @@ _TEST_HS_SECRET = "unit-test-supabase-jwt-secret-0123456789abcdef"
 
 
 @pytest.fixture(autouse=True)
-def _pin_hs_secret(monkeypatch):
+def _pin_hs_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "supabase_jwt_secret", _TEST_HS_SECRET)
+    monkeypatch.setattr(settings, "supabase_url", "https://project.supabase.co")
+    monkeypatch.setattr(auth_module, "_jwks_cache", auth_module._JWKSCache())
 
 
 # --------------------------------------------------------------------------
@@ -94,23 +98,18 @@ def _claims(**overrides) -> dict:
     return base
 
 
-def _patch_jwks(monkeypatch, jwks: dict) -> list[int]:
-    """Point ``_jwks()`` at an in-memory JWKS; return a fetch counter."""
+def _patch_jwks(monkeypatch: pytest.MonkeyPatch, jwks: dict) -> list[int]:
+    """Serve a synthetic response over the async transport; count fetches."""
     calls: list[int] = []
+    client = httpx.AsyncClient
 
-    class _Resp:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return jwks
-
-    def _fake_get(url, timeout=None):
+    async def respond(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0)
+        assert str(request.url) == "https://project.supabase.co/auth/v1/.well-known/jwks.json"
         calls.append(1)
-        return _Resp()
+        return httpx.Response(200, json=jwks)
 
-    auth_module._jwks.cache_clear()
-    monkeypatch.setattr(auth_module.httpx, "get", _fake_get)
+    monkeypatch.setattr(auth_module.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
     return calls
 
 
@@ -208,42 +207,36 @@ async def test_unknown_kid_rejected(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_key_rotation_self_heals(monkeypatch) -> None:
+async def test_key_rotation_self_heals(monkeypatch: pytest.MonkeyPatch) -> None:
     """A rotated signing key (new kid) misses the cache, refetches, and verifies.
 
     Models Supabase's real rotation shape: a fresh key is published under a new
-    ``kid``. The first lookup misses the cached JWKS → the cache clears → the
-    refetch resolves the new key.
+    ``kid``. Once the cooldown elapses, concurrent misses share one refresh.
     """
     old = ec.generate_private_key(ec.SECP256R1())
     new = ec.generate_private_key(ec.SECP256R1())
-    state = {"jwks": {"keys": [_ec_jwk(old.public_key(), kid="kid-old")]}}
-    calls: list[int] = []
-
-    class _Resp:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return state["jwks"]
-
-    def _fake_get(url, timeout=None):
-        calls.append(1)
-        return _Resp()
-
-    auth_module._jwks.cache_clear()
-    monkeypatch.setattr(auth_module.httpx, "get", _fake_get)
-
-    auth_module._jwks()  # prime cache with the old key
+    state = {"keys": [_ec_jwk(old.public_key(), kid="kid-old")]}
+    calls = _patch_jwks(monkeypatch, state)
+    now = 1000.0
+    monkeypatch.setattr(auth_module, "monotonic", lambda: now)
+    old_token = pyjwt.encode(_claims(), old, algorithm="ES256", headers={"kid": "kid-old"})
+    await get_current_user(_creds(old_token))
     assert len(calls) == 1
 
-    # Server rotates to a new key under a new kid.
-    state["jwks"] = {"keys": [_ec_jwk(new.public_key(), kid="kid-new")]}
+    state["keys"] = [_ec_jwk(new.public_key(), kid="kid-new")]
     token = pyjwt.encode(_claims(), new, algorithm="ES256", headers={"kid": "kid-new"})
+    with pytest.raises(HTTPException) as exc:
+        await get_current_user(_creds(token))
+    assert exc.value.status_code == 401
+    assert len(calls) == 1
 
-    user = await get_current_user(_creds(token))
-    assert user.user_id == "user-123"
-    assert len(calls) == 2  # primed once, refetched once after the kid miss
+    now += auth_module._JWKS_REFRESH_INTERVAL
+    users = await asyncio.gather(*(get_current_user(_creds(token)) for _ in range(10)))
+    assert all(user.user_id == "user-123" for user in users)
+    assert len(calls) == 2
+    with pytest.raises(HTTPException) as exc:
+        await get_current_user(_creds(old_token))
+    assert exc.value.status_code == 401
 
 
 @pytest.mark.asyncio

@@ -127,18 +127,21 @@ app.add_middleware(
 )
 
 app.add_middleware(TenantMiddleware)
+_signup_rate_rules = [
+    RateLimitRule(
+        name="signup",
+        method="POST",
+        path_prefix="/api/v1/auth/signup",
+        max_requests=settings.rate_limit_signup_max_requests,
+        window_seconds=settings.rate_limit_window_seconds,
+    ),
+] if settings.signup_enabled else []
 app.add_middleware(
     RateLimitMiddleware,
     enabled=settings.rate_limit_enabled,
     limiter=build_rate_limiter(),
     rules=[
-        RateLimitRule(
-            name="signup",
-            method="POST",
-            path_prefix="/api/v1/auth/signup",
-            max_requests=settings.rate_limit_signup_max_requests,
-            window_seconds=settings.rate_limit_window_seconds,
-        ),
+        *_signup_rate_rules,
         RateLimitRule(
             name="public_invoice",
             method="GET",

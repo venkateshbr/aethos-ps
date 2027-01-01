@@ -244,6 +244,31 @@ scripts/deploy/install-aethos-hermes-profile.sh
 $HOME/.hermes/profiles/aethos-nous/run-aethos-nous.sh
 ```
 
+### Pilot authentication preflight (#665 / #671)
+
+Before merging the startup guard, Sthira must attest that the live deployment
+configuration supplies independent, non-placeholder `SUPABASE_JWT_SECRET`
+(at least 32 characters), `STRIPE_WEBHOOK_SECRET`, `ATLAS_CONTEXT_SIGNING_SECRET`,
+and `ATLAS_HERMES_API_SERVER_KEY` when `ATLAS_AI_RUNTIME=hermes_agent`. Report
+only pass/fail by variable, never values. Stripe card webhooks are enabled for
+the pilot; their signing secret is mandatory in production.
+
+For the authorized rollout, `SUPABASE_URL` must be the production project HTTPS
+origin. The API pins `<origin>/auth/v1`, the exact `authenticated` audience,
+and exactly one `SUPABASE_JWT_ALGORITHM` (`ES256` by default; `RS256` only if
+the project uses it). Confirm the matching public key is already in that
+project's JWKS before the cutover; legacy HS256 user sessions will be rejected
+and users must sign in again. `SUPABASE_JWT_SECRET` is a startup requirement
+only in production, not a verification fallback. Allow for the API's up-to-five
+minute JWKS snapshot and ten-second minimum refresh interval during rotation;
+expired snapshots are never used when refresh fails.
+
+Keep `PUBLIC_SIGNUP_ENABLED=false` for the pilot and disable public registration
+in Supabase Auth itself (the API setting does not control the provider).
+Confirm owner/admin/approver API access requires Supabase AAL2 and coordinate
+the enroll/challenge UX and real-stack checks before admission. The production
+deploy and post-deploy smoke remain separate approvals.
+
 Then set runtime secrets on both sides as appropriate:
 
 ```text
@@ -255,7 +280,7 @@ ATLAS_BASIC_OPENROUTER_API_KEY=<optional-dedicated-basic-fallback-provider-key>
 ATLAS_BASIC_OPENROUTER_BASE_URL=<optional-basic-fallback-openai-compatible-url>
 ATLAS_HIDE_TOOL_EVENTS=true
 AETHOS_HERMES_TOOL_TOKEN=<different-long-random-token, identical in api env and aethos-nous.env>
-ATLAS_CONTEXT_SIGNING_SECRET=<long-random-token-or-empty-to-use-SUPABASE_JWT_SECRET>
+ATLAS_CONTEXT_SIGNING_SECRET=<independent-long-random-token>
 AGENT_MODELS=google/gemma-4-31b-it:free,openrouter/free,anthropic/claude-haiku-4.5
 ```
 
