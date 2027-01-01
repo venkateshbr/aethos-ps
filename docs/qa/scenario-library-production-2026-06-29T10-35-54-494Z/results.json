@@ -19,12 +19,10 @@
       },
       "owner": {
         "email": "prod-t1-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T1-Owner-2026!",
         "tenantId": "87b466bc-ad54-4f6e-9dbc-4aa168a9f534"
       },
       "employee": {
         "email": "prod-t1-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T1-Employee-2026!",
         "employeeId": "eb05a554-c97d-475e-8644-9c6497df2462"
       },
       "records": {
@@ -223,12 +221,10 @@
       },
       "owner": {
         "email": "prod-t2-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T2-Owner-2026!",
         "tenantId": "fd24ec5d-acce-43e5-ac08-74f49f32771a"
       },
       "employee": {
         "email": "prod-t2-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T2-Employee-2026!",
         "employeeId": "ce4a6fa2-e0f3-421e-9f7c-0da44a371af5"
       },
       "records": {
@@ -367,12 +363,10 @@
       },
       "owner": {
         "email": "prod-t3-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T3-Owner-2026!",
         "tenantId": "1709d7ad-a2a7-4eb4-81ce-f135c7a69e79"
       },
       "employee": {
         "email": "prod-t3-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T3-Employee-2026!",
         "employeeId": "8b62286f-85e3-4026-bb5a-68ebda82fd70"
       },
       "records": {
@@ -511,12 +505,10 @@
       },
       "owner": {
         "email": "prod-t4-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T4-Owner-2026!",
         "tenantId": "6ce0f0b0-4848-4003-b0f5-e2fccb285749"
       },
       "employee": {
         "email": "prod-t4-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T4-Employee-2026!",
         "employeeId": "524591ec-7da0-44f3-9555-37258df8d9ee"
       },
       "records": {
@@ -654,12 +646,10 @@
       },
       "owner": {
         "email": "prod-t5-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T5-Owner-2026!",
         "tenantId": "f85e69bd-8fb2-41a4-adbf-95c13b04989f"
       },
       "employee": {
         "email": "prod-t5-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T5-Employee-2026!",
         "employeeId": "3e1784ca-5e8d-4a67-96fa-52bdcb7ab7ae"
       },
       "records": {
@@ -798,12 +788,10 @@
       },
       "owner": {
         "email": "prod-t6-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T6-Owner-2026!",
         "tenantId": "67c4c5f0-8a71-4383-8083-ecbdb0cab9ed"
       },
       "employee": {
         "email": "prod-t6-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T6-Employee-2026!",
         "employeeId": "13d99313-4a73-4966-838e-016e6a8cb477"
       },
       "records": {
@@ -942,12 +930,10 @@
       },
       "owner": {
         "email": "prod-t7-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T7-Owner-2026!",
         "tenantId": "ee961e54-67ad-4230-9023-c2e7fdf1386f"
       },
       "employee": {
         "email": "prod-t7-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T7-Employee-2026!",
         "employeeId": "3748e5dc-5683-435d-9ed5-a8ccb3af333e"
       },
       "records": {
@@ -1086,12 +1072,10 @@
       },
       "owner": {
         "email": "prod-t8-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T8-Owner-2026!",
         "tenantId": "ce21dece-d0e2-4920-990b-fd05c3fb99cd"
       },
       "employee": {
         "email": "prod-t8-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T8-Employee-2026!",
         "employeeId": "33ef187e-5885-41f5-abdb-09efd0d6e032"
       },
       "records": {
@@ -1230,12 +1214,10 @@
       },
       "owner": {
         "email": "prod-t9-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T9-Owner-2026!",
         "tenantId": "718b9ee4-e079-4060-9f8e-d3ab4ff2d08d"
       },
       "employee": {
         "email": "prod-t9-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T9-Employee-2026!",
         "employeeId": "20cc3832-1d79-41cc-ba19-b6792ccadf24"
       },
       "records": {
@@ -1374,12 +1356,10 @@
       },
       "owner": {
         "email": "prod-t10-2026-06-29t10-35-54-owner@aethos-qa.dev",
-        "password": "Aethos-T10-Owner-2026!",
         "tenantId": "425c4956-fc63-4509-8f4f-9228cf787920"
       },
       "employee": {
         "email": "prod-t10-2026-06-29t10-35-54-employee@aethos-qa.dev",
-        "password": "Aethos-T10-Employee-2026!",
         "employeeId": "4d63504f-036b-447e-a56f-690b23893e09"
       },
       "records": {

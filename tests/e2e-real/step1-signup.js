@@ -1,10 +1,11 @@
+const { randomBytes } = require('node:crypto');
 // Step 1: UI signup + auth guard verification (Issue #111).
 const { chromium } = require('playwright');
 const { FRONTEND, API, shotPath, writeEvidence } = require('./helpers');
 
 const TS = Date.now();
 const EMAIL = `aksha-pilot-${TS}@aethos-qa.dev`;
-const PASSWORD = 'Aksha-pilot-2026!';
+const PASSWORD = `Qa!7${randomBytes(24).toString('hex')}`;
 const TENANT_NAME = `Aksha Pilot ${TS}`;
 const COUNTRY = 'US';
 
@@ -16,7 +17,6 @@ async function main() {
   const results = {
     run_id: TS,
     email: EMAIL,
-    password: PASSWORD,
     tenant_name: TENANT_NAME,
     steps: [],
   };
@@ -147,7 +147,6 @@ async function main() {
         signupResponses.push({
           url: resp.url(),
           status: resp.status(),
-          body: (await resp.text()).substring(0, 2000),
         });
       } catch (e) {}
     }
@@ -183,15 +182,13 @@ async function main() {
 
   // Capture token + storage
   const post = await page.evaluate(() => {
-    const ls = {};
-    try { Object.keys(localStorage).forEach(k => ls[k] = localStorage.getItem(k)); } catch (e) {}
-    const ss = {};
-    try { Object.keys(sessionStorage).forEach(k => ss[k] = sessionStorage.getItem(k)); } catch (e) {}
+    const localStorageKeys = Object.keys(localStorage);
+    const sessionStorageKeys = Object.keys(sessionStorage);
     return {
       url: window.location.href,
       title: document.title,
-      localStorage: ls,
-      sessionStorage: ss,
+      localStorageKeys,
+      sessionStorageKeys,
       cookies: document.cookie,
       bodyText: document.body.innerText.substring(0, 2000),
     };
@@ -200,15 +197,14 @@ async function main() {
   writeEvidence('step1-signup-network.json', JSON.stringify(signupResponses, null, 2));
 
   // Pull out any token-shaped value
-  const tokenKey = Object.keys(post.localStorage).find(k => /token|jwt|session|auth/i.test(k));
-  const access = tokenKey ? post.localStorage[tokenKey] : null;
+  const tokenKey = post.localStorageKeys.find(k => /token|jwt|session|auth/i.test(k));
 
   results.steps.push({
     name: 'signup_submit',
     submitted_via: submitted,
     post_path: postPath,
     token_key: tokenKey,
-    token_present: !!access,
+    token_present: !!tokenKey,
     signup_api_responses: signupResponses.map(r => ({ url: r.url, status: r.status })),
   });
 

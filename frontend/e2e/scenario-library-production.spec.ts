@@ -727,7 +727,14 @@ function writeReport(results: TenantResult[]): void {
     '',
   ].join('\n');
   fs.writeFileSync(REPORT_PATH, report);
-  fs.writeFileSync(JSON_PATH, JSON.stringify({ runId: RUN_ID, web: WEB, timesheet: TIMESHEET, results, evidence: globalEvidence }, null, 2));
+  // Keep the passwords in memory/private credentials only, not in QA evidence.
+  const evidenceResults = results.map(({ owner, employee, erpUser, ...result }) => ({
+    ...result,
+    owner: { email: owner.email, tenantId: owner.tenantId },
+    employee: { email: employee.email, employeeId: employee.employeeId },
+    erpUser: { email: erpUser.email, role: erpUser.role, tenantUserId: erpUser.tenantUserId },
+  }));
+  fs.writeFileSync(JSON_PATH, JSON.stringify({ runId: RUN_ID, web: WEB, timesheet: TIMESHEET, results: evidenceResults, evidence: globalEvidence }, null, 2));
   console.log(`Report: ${REPORT_PATH}`);
   console.log(`Results JSON: ${JSON_PATH}`);
 }

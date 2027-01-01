@@ -1,0 +1,11 @@
+title = "Aethos PS secret scanning"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aethos-json-credential"
+description = "Non-empty password or session credential in JSON"
+path = '''(?i)\.json$'''
+regex = '''(?i)"(?:password|new_password|jwt|mint_jwt_hs256|access_token|refresh_token)"\s*:\s*"((?:[^"\\\r\n]|\\[^\r\n])+)"'''
+secretGroup = 1
