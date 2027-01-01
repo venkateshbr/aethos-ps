@@ -257,6 +257,9 @@ async def signup_ready() -> dict[str, object]:
     """
     global _signup_readiness_cache
 
+    if not settings.signup_enabled:
+        return {"status": "disabled", "build_sha": settings.build_sha, "checks": {}}
+
     now = _time.monotonic()
     cached = _signup_readiness_cache
     if cached is not None and now - cached[0] < _SIGNUP_READINESS_TTL_SECONDS:

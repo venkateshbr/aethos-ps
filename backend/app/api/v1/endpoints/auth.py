@@ -281,8 +281,15 @@ def _auth_error_to_http(exc: AuthApiError) -> HTTPException:
     return HTTPException(status_code=http_status, detail=detail, headers=headers)
 
 
+async def _require_public_signup() -> None:
+    if not settings.signup_enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Public signup is disabled")
+
+
 @router.post(
     "/signup",
+    dependencies=[Depends(_require_public_signup)],
+    responses={403: {"description": "Public signup is disabled"}},
     response_model=SignupResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Tenant signup — create user, tenant, Stripe customer, return SetupIntent",

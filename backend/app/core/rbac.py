@@ -29,7 +29,7 @@ from enum import StrEnum
 
 from fastapi import Depends, HTTPException, Request, status
 
-from app.core.auth import CurrentUser, get_current_user
+from app.core.auth import CurrentUser, enforce_privileged_mfa, get_current_user
 from app.core.db import get_service_role_client
 from app.core.tenant import (
     _VERIFIED_TENANT_ROLE_STATE_KEY,
@@ -185,6 +185,7 @@ def require_role(minimum: UserRole) -> CurrentUser:
         db: Client = Depends(get_service_role_client),  # noqa: B008
     ) -> CurrentUser:
         user_role = _resolve_role(current_user, request, db)
+        enforce_privileged_mfa(current_user, user_role.value)
 
         if not role_meets_minimum(user_role, minimum):
             raise HTTPException(
@@ -195,6 +196,7 @@ def require_role(minimum: UserRole) -> CurrentUser:
             user_id=current_user.user_id,
             email=current_user.email,
             role=user_role.value,
+            aal=current_user.aal,
         )
 
     # Expose the gate so the executable authz-matrix contract test can assert the

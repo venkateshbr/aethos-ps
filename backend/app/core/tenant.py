@@ -45,7 +45,7 @@ import uuid
 from fastapi import Depends, HTTPException, Request, Response, status
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
-from app.core.auth import CurrentUser, get_current_user
+from app.core.auth import CurrentUser, enforce_privileged_mfa, get_current_user
 from app.core.db import get_service_role_client
 from app.core.logging import tenant_id_var, trace_id_var
 from app.services.billing.access_policy import evaluate_billing_access
@@ -328,6 +328,8 @@ def get_tenant_id(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tenant not found",
         )
+
+    enforce_privileged_mfa(current_user, str(membership["role"]))
 
     # Pin the verified value on request.state for any later in-request reads.
     setattr(request.state, _VERIFIED_TENANT_STATE_KEY, tenant_uuid)
