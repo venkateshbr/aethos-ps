@@ -1,34 +1,13 @@
-"""Supabase JWT validation and FastAPI auth dependency.
-
-Supabase rolled out asymmetric JWT signing (ECDSA P-256 / ES256, with JWKS-
-based key resolution) as the default for new projects in late 2025. Existing
-projects retain a legacy HS256 path keyed off ``SUPABASE_JWT_SECRET``.
-
-This module accepts BOTH:
-
-  - **ES256 / RS256** (Supabase's modern path) — the token header's ``kid``
-    indexes into ``/auth/v1/.well-known/jwks.json``; we resolve the matching
-    public key, verify, and decode.
-  - **HS256** (legacy + test fixtures) — verified against
-    ``SUPABASE_JWT_SECRET`` as before. The test harness's ``mint_jwt``
-    still signs HS256 so existing tests keep passing.
-
-JWKS is cached (LRU) — Supabase rotates rarely and we don't want to make a
-network call per request. If a key rotation makes a token unverifiable,
-``InvalidKidError`` is raised, the cache is cleared, and the request retries
-once with a fresh fetch.
-
-Never log the raw token or any field that might contain PII beyond what is
-necessary for debugging (user_id is fine; email is PII — omit from error logs).
-
-Fixes #124.
-"""
+"""Supabase bearer authentication. Production pins issuer, audience and algorithm."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from dataclasses import dataclass
-from functools import lru_cache
+from time import monotonic
+from typing import Any
 
 import httpx
 import jwt
@@ -39,84 +18,131 @@ from jwt import PyJWK, PyJWTError
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
-
 _bearer_scheme = HTTPBearer(auto_error=False)
-
-# Algorithms accepted on the asymmetric path. Supabase emits ES256 today; we
-# keep RS256 in case a future rotation moves to RSA.
-_ASYMMETRIC_ALGS: tuple[str, ...] = ("ES256", "RS256")
-
-
-class _InvalidKidError(Exception):
-    """Token's `kid` header doesn't match any cached JWKS key. Triggers a refetch."""
-
-
-class _UnsupportedAlgorithmError(Exception):
-    """Token header advertises an algorithm we do not accept (e.g. `none`)."""
+_ASYMMETRIC_ALGS = {"ES256": "EC", "RS256": "RSA"}
+_MFA_ROLES = frozenset({"owner", "admin", "approver"})
+_AUDIENCE = "authenticated"
+_JWKS_TTL = 300.0
+_JWKS_REFRESH_INTERVAL = 10.0
+_JWKS_TIMEOUT = 5.0
+_JWKS_MAX_BYTES = 64 * 1024
+_JWKS_MAX_KEYS = 32
 
 
-@lru_cache(maxsize=1)
-def _jwks() -> dict:
-    """Fetch and cache the Supabase project's JWKS.
-
-    Cleared on `_InvalidKidError` so a key rotation self-heals on the next
-    request. Network failure surfaces as a 503-equivalent — `get_current_user`
-    translates it to 401 to avoid leaking infra state to unauthenticated callers.
-    """
-    url = f"{settings.supabase_url}/auth/v1/.well-known/jwks.json"
-    response = httpx.get(url, timeout=5.0)
-    response.raise_for_status()
-    data = response.json()
-    if not isinstance(data, dict) or "keys" not in data:
-        raise ValueError(f"Malformed JWKS response from {url}: {data!r}")
-    return data
+class _KeyUnavailable(Exception):
+    """No eligible key in a current, trusted JWKS snapshot."""
 
 
-def _signing_key_for(token: str) -> dict:
-    """Return the JWK that signed this token, or raise `_InvalidKidError`."""
-    header = jwt.get_unverified_header(token)
-    kid = header.get("kid")
-    if not kid:
-        raise _InvalidKidError("Token header has no `kid`")
-    for key in _jwks().get("keys", []):
-        if key.get("kid") == kid:
+async def _fetch_jwks(issuer: str) -> dict[str, dict[str, Any]]:
+    """Fetch only from the configured project, with hard time and size limits."""
+    url = f"{issuer}/.well-known/jwks.json"
+    body = bytearray()
+    async with asyncio.timeout(_JWKS_TIMEOUT), httpx.AsyncClient(
+        timeout=_JWKS_TIMEOUT, follow_redirects=False, trust_env=False,
+    ) as client, client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response:
+        response.raise_for_status()
+        if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            raise _KeyUnavailable
+        async for chunk in response.aiter_bytes():
+            if len(body) + len(chunk) > _JWKS_MAX_BYTES:
+                raise _KeyUnavailable
+            body.extend(chunk)
+
+    document = json.loads(body)
+    keys = document.get("keys") if isinstance(document, dict) else None
+    if not isinstance(keys, list) or len(keys) > _JWKS_MAX_KEYS:
+        raise _KeyUnavailable
+    indexed: dict[str, dict[str, Any]] = {}
+    for key in keys:
+        if not isinstance(key, dict):
+            raise _KeyUnavailable
+        kid = key.get("kid")
+        if not isinstance(kid, str) or not 0 < len(kid) <= 128 or kid in indexed:
+            raise _KeyUnavailable
+        indexed[kid] = key
+    return indexed
+
+
+class _JWKSCache:
+    """One issuer snapshot per API process, single-flight refresh and no stale fallback."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._issuer = ""
+        self._keys: dict[str, dict[str, Any]] = {}
+        self._expires_at = 0.0
+        self._next_attempt = 0.0
+
+    def _cached(self, issuer: str, kid: str, now: float) -> dict[str, Any] | None:
+        if issuer == self._issuer and now < self._expires_at:
+            return self._keys.get(kid)
+        return None
+
+    async def resolve(self, issuer: str, kid: str) -> dict[str, Any]:
+        key = self._cached(issuer, kid, monotonic())
+        if key is not None:
             return key
-    raise _InvalidKidError(f"No JWKS key matches kid={kid}")
+        async with self._lock:
+            now = monotonic()
+            key = self._cached(issuer, kid, now)
+            if key is not None:
+                return key
+            if issuer != self._issuer:
+                self._issuer = issuer
+                self._keys = {}
+                self._expires_at = self._next_attempt = 0.0
+            if now < self._next_attempt:
+                raise _KeyUnavailable
+            self._next_attempt = now + _JWKS_REFRESH_INTERVAL
+            keys = await _fetch_jwks(issuer)
+            self._keys = keys
+            self._expires_at = monotonic() + _JWKS_TTL
+            if kid not in keys:
+                raise _KeyUnavailable
+            return keys[kid]
 
 
-def _decode_token(token: str) -> dict:
-    """Decode + verify a Supabase JWT. Supports HS256 and ES256/RS256.
+_jwks_cache = _JWKSCache()
 
-    Algorithms are pinned per path: the shared-secret path accepts only HS256,
-    the JWKS path only ES256/RS256. Any other ``alg`` (including ``none``) is
-    rejected before any verification is attempted.
-    """
+
+async def _decode_token(token: str) -> dict[str, Any]:
     header = jwt.get_unverified_header(token)
-    alg = header.get("alg", "")
+    alg = header.get("alg")
+    production = settings.is_production
+    if alg == "HS256" and not production:
+        if not settings.supabase_jwt_secret.strip():
+            raise _KeyUnavailable
+        return jwt.decode(token, settings.supabase_jwt_secret, algorithms=["HS256"], options={"verify_aud": False})
 
-    if alg == "HS256":
-        return jwt.decode(
-            token,
-            settings.supabase_jwt_secret,
-            algorithms=["HS256"],
-            options={"verify_aud": False},
-        )
+    if not isinstance(alg, str) or alg not in _ASYMMETRIC_ALGS or (
+        production and alg != settings.supabase_jwt_algorithm
+    ):
+        raise jwt.InvalidAlgorithmError
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not 0 < len(kid) <= 128:
+        raise _KeyUnavailable
 
-    if alg in _ASYMMETRIC_ALGS:
-        # Try with the cached JWKS first; on `kid` miss, clear and retry once.
-        try:
-            jwk = _signing_key_for(token)
-        except _InvalidKidError:
-            _jwks.cache_clear()
-            jwk = _signing_key_for(token)  # second miss → caller catches
-        return jwt.decode(
-            token,
-            PyJWK.from_dict(jwk).key,
-            algorithms=[alg],
-            options={"verify_aud": False},
-        )
-
-    raise _UnsupportedAlgorithmError(f"Unsupported JWT algorithm: {alg!r}")
+    issuer = settings.supabase_jwt_issuer
+    jwk = await _jwks_cache.resolve(issuer, kid)
+    if (
+        jwk.get("kty") != _ASYMMETRIC_ALGS[alg]
+        or jwk.get("alg", alg) != alg
+        or jwk.get("use", "sig") != "sig"
+        or (alg == "ES256" and jwk.get("crv") != "P-256")
+        or ("key_ops" in jwk and jwk["key_ops"] != ["verify"])
+    ):
+        raise _KeyUnavailable
+    signing_key = PyJWK.from_dict(jwk, algorithm=alg)
+    if not production:
+        return jwt.decode(token, signing_key, algorithms=[alg], options={"verify_aud": False})
+    return jwt.decode(
+        token,
+        signing_key,
+        algorithms=[settings.supabase_jwt_algorithm],
+        issuer=issuer,
+        audience=_AUDIENCE,
+        options={"require": ["iss", "aud", "exp", "sub"], "strict_aud": True, "enforce_minimum_key_length": True},
+    )
 
 
 @dataclass(frozen=True)
@@ -125,55 +151,43 @@ class CurrentUser:
 
     user_id: str
     email: str
-    role: str  # Supabase role — "authenticated", "anon", or custom (RBAC role in app_metadata)
+    role: str
+    aal: str | None = None
+
+
+def enforce_privileged_mfa(current_user: CurrentUser, role: str) -> None:
+    """Use the verified session AAL with the effective role at each boundary."""
+    if settings.is_production and role in _MFA_ROLES and current_user.aal != "aal2":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="MFA_REQUIRED")
+
+
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail, headers={"WWW-Authenticate": "Bearer"})
 
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # noqa: B008
 ) -> CurrentUser:
-    """FastAPI dependency: decode and validate the Supabase JWT.
-
-    Accepts HS256 (legacy + test fixtures) and ES256/RS256 (Supabase's
-    modern asymmetric path via JWKS). Raises ``HTTP 401`` on missing
-    or invalid token.
-    """
+    """Authenticate a Supabase bearer token, without logging tokens or claims."""
     if credentials is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing Authorization header",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    token = credentials.credentials
+        raise _unauthorized("Missing Authorization header")
     try:
-        payload: dict = _decode_token(token)
-    except (
-        PyJWTError,
-        _InvalidKidError,
-        _UnsupportedAlgorithmError,
-        httpx.HTTPError,
-        ValueError,
-    ) as exc:
-        logger.debug("JWT decode failed: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        payload = await _decode_token(credentials.credentials)
+    except (PyJWTError, _KeyUnavailable, httpx.HTTPError, TimeoutError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+        logger.debug("JWT rejected (%s)", type(exc).__name__)
+        raise _unauthorized("Invalid or expired token") from None
 
-    user_id: str | None = payload.get("sub")
-    email: str = payload.get("email", "")
-    # Supabase puts the Postgres role in "role"; RBAC role may live in app_metadata
-    supabase_role: str = payload.get("role", "authenticated")
-    app_metadata: dict = payload.get("app_metadata", {})
-    # If the app has set a custom role in app_metadata, prefer that
-    app_role: str = app_metadata.get("role", supabase_role)
-
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token missing subject claim",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    return CurrentUser(user_id=user_id, email=email, role=app_role)
+    user_id = payload.get("sub")
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise _unauthorized("Token missing subject claim")
+    app_metadata = payload.get("app_metadata", {})
+    email = payload.get("email", "")
+    if not isinstance(app_metadata, dict) or not isinstance(email, str):
+        raise _unauthorized("Invalid token claims")
+    role = app_metadata.get("role", payload.get("role", "authenticated"))
+    if not isinstance(role, str):
+        raise _unauthorized("Invalid token claims")
+    aal = payload.get("aal")
+    current_user = CurrentUser(user_id=user_id, email=email, role=role, aal=aal if isinstance(aal, str) else None)
+    enforce_privileged_mfa(current_user, role)
+    return current_user

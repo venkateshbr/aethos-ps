@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from app.core.config import settings
+from app.core.config import is_unconfigured_secret, settings
 
 _DEFAULT_SCOPE = "atlas_tools:read"
 _DEFAULT_TTL_SECONDS = 15 * 60
@@ -232,12 +232,8 @@ def _sign(payload: bytes) -> bytes:
 
 
 def _context_signing_secret() -> bytes:
-    secret = (
-        settings.atlas_context_signing_secret
-        or settings.supabase_jwt_secret
-        or settings.aethos_hermes_tool_token
-    )
-    if not secret:
+    secret = settings.atlas_context_signing_secret
+    if is_unconfigured_secret(secret):
         raise AtlasContextError("Nous context signing secret is not configured")
     return secret.encode("utf-8")
 

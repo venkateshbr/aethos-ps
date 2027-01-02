@@ -8,10 +8,26 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+ALLOWED_ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
+MIN_CONTEXT_SIGNING_SECRET_LENGTH = 32
+
+
+def is_unconfigured_secret(value: str) -> bool:
+    """Recognize empty values and common sample/template values, not real keys."""
+    value = value.strip().lower()
+    return not value or bool(re.fullmatch(
+        # Optional provider prefix followed only by a sample/template shape
+        # (ellipsis, <...>, ${...}, xxx, your-*, change-me, ...).
+        r"(?:whsec_)?(?:[.\u2026]+|<[^>]*>|\$\{[^}]*\}|x{3,}|your[-_ ].+|change[-_ ]?me|"
+        r"replace[-_ ]?me|placeholder|example|dummy|todo|test[-_]secret)",
+        value,
+    ))
 
 
 class Settings(BaseSettings):
@@ -19,6 +35,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # Public, non-secret deployment identity. Production injects the exact Git
@@ -32,6 +49,80 @@ class Settings(BaseSettings):
     supabase_anon_key: str = ""
     supabase_service_role_key: str = ""
     supabase_jwt_secret: str = ""
+    supabase_jwt_algorithm: Literal["ES256", "RS256"] = "ES256"
+    public_signup_enabled: bool | None = None
+
+    @field_validator("environment", mode="after")
+    @classmethod
+    def _validate_environment(cls, value: str) -> str:
+        # Exact allow-list: a typo ("prod"), stray whitespace or a blank value must
+        # fail startup rather than silently select the non-production policy.
+        if value not in ALLOWED_ENVIRONMENTS:
+            raise ValueError(
+                "ENVIRONMENT must be exactly one of: " + ", ".join(sorted(ALLOWED_ENVIRONMENTS))
+            )
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+    @property
+    def signup_enabled(self) -> bool:
+        if self.public_signup_enabled is None:
+            return not self.is_production
+        return self.public_signup_enabled
+
+    @property
+    def supabase_jwt_issuer(self) -> str:
+        return f"{self.supabase_url.rstrip('/')}/auth/v1"
+
+    @model_validator(mode="after")
+    def _validate_production_auth(self) -> Settings:
+        if not self.is_production:
+            return self
+
+        required = {
+            "SUPABASE_JWT_SECRET": self.supabase_jwt_secret,
+            "STRIPE_WEBHOOK_SECRET": self.stripe_webhook_secret,
+            "ATLAS_CONTEXT_SIGNING_SECRET": self.atlas_context_signing_secret,
+        }
+        if self.atlas_ai_runtime == "hermes_agent":
+            required["ATLAS_HERMES_API_SERVER_KEY"] = self.atlas_hermes_api_server_key
+        invalid = [name for name, value in required.items() if is_unconfigured_secret(value)]
+        if invalid:
+            raise ValueError(f"Production requires configured secrets: {', '.join(invalid)}")
+        if len(self.supabase_jwt_secret.strip()) < 32:
+            raise ValueError("SUPABASE_JWT_SECRET must contain at least 32 characters")
+        if len(self.atlas_context_signing_secret.strip()) < MIN_CONTEXT_SIGNING_SECRET_LENGTH:
+            raise ValueError(
+                "ATLAS_CONTEXT_SIGNING_SECRET must contain at least "
+                f"{MIN_CONTEXT_SIGNING_SECRET_LENGTH} characters"
+            )
+        seen = {self.aethos_hermes_tool_token.strip()} if self.aethos_hermes_tool_token else set()
+        for name, value in required.items():
+            if value.strip() in seen:
+                raise ValueError(f"{name} must be independent of the other signing and runtime secrets")
+            seen.add(value.strip())
+
+        try:
+            url = urlsplit(self.supabase_url)
+            valid_url = (
+                self.supabase_url.strip() == self.supabase_url
+                and not any(ch.isspace() for ch in self.supabase_url)
+                and url.scheme == "https"
+                and bool(url.hostname)
+                and url.username is None
+                and url.path in ("", "/")
+                and "?" not in self.supabase_url
+                and "#" not in self.supabase_url
+                and (url.port is None or url.port > 0)
+            )
+        except ValueError:
+            valid_url = False
+        if not valid_url:
+            raise ValueError("SUPABASE_URL must be the production Supabase HTTPS origin")
+        return self
 
     # ------------------------------------------------------------------
     # Stripe
@@ -115,7 +206,7 @@ class Settings(BaseSettings):
     # Hermes is the default (#530). Production uses a dedicated Hermes profile
     # in the shared host Hermes instance, not an Aethos-owned Hermes container.
     # Docker services reach it through Docker's host-gateway alias. It degrades
-    # safely: when Hermes is unreachable or its key is unset,
+    # safely when Hermes is unreachable (or its key is unset outside production):
     # `atlas_hermes_fallback_to_basic` routes the turn to the built-in runtime
     # and a circuit breaker stops repeated waiting. Per-tenant overrides live in
     # Settings -> AI Inference Settings.
