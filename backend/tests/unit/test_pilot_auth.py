@@ -233,3 +233,53 @@ def test_context_signing_never_reuses_other_secrets(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(atlas_context, "settings", Settings(_env_file=None, supabase_jwt_secret="synthetic", aethos_hermes_tool_token="also-synthetic", atlas_context_signing_secret=""))
     with pytest.raises(AtlasContextError, match="not configured"):
         _context_signing_secret()
+
+
+@pytest.mark.parametrize("value", ["prod", "Production ", " production", "Production", "", "  ", "prd", "live"])
+def test_unrecognised_environment_fails_startup(value: str) -> None:
+    with patch.dict(os.environ, {**PROD, "ENVIRONMENT": value}, clear=True), pytest.raises(ValidationError, match="ENVIRONMENT"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("value", ["development", "test", "staging", "production"])
+def test_allow_listed_environment_is_accepted(value: str) -> None:
+    with patch.dict(os.environ, {**PROD, "ENVIRONMENT": value}, clear=True):
+        settings = Settings(_env_file=None)
+    assert settings.is_production is (value == "production")
+
+
+def _env_example_values() -> dict[str, str]:
+    path = Path(auth.__file__).resolve().parents[2] / ".env.example"
+    values: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+            key, _, val = line.partition("=")
+            values[key.strip()] = val.strip()
+    return values
+
+
+@pytest.mark.parametrize("name", ["SUPABASE_JWT_SECRET", "STRIPE_WEBHOOK_SECRET", "ATLAS_CONTEXT_SIGNING_SECRET"])
+def test_production_rejects_repo_env_example_values(name: str) -> None:
+    sample = _env_example_values()[name]
+    with patch.dict(os.environ, {**PROD, name: sample}, clear=True), pytest.raises(ValidationError, match=name):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("value", [
+    "whsec_...", "whsec_\u2026", "whsec_.", "...", "whsec_<your-secret>", "whsec_<redacted>",
+    "whsec_your-webhook-secret", "whsec_your_secret", "your-webhook-secret", "whsec_xxx", "whsec_change-me",
+])
+def test_production_rejects_webhook_secret_placeholder_shapes(value: str) -> None:
+    with patch.dict(os.environ, {**PROD, "STRIPE_WEBHOOK_SECRET": value}, clear=True), pytest.raises(ValidationError, match="STRIPE_WEBHOOK_SECRET"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("value", ["x", "a" * 31])
+def test_production_requires_long_context_signing_secret(value: str) -> None:
+    with patch.dict(os.environ, {**PROD, "ATLAS_CONTEXT_SIGNING_SECRET": value}, clear=True), pytest.raises(ValidationError, match="ATLAS_CONTEXT_SIGNING_SECRET"):
+        Settings(_env_file=None)
+
+
+def test_production_accepts_32_char_context_signing_secret() -> None:
+    with patch.dict(os.environ, {**PROD, "ATLAS_CONTEXT_SIGNING_SECRET": "a" * 32}, clear=True):
+        Settings(_env_file=None)

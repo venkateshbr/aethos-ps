@@ -14,13 +14,18 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+ALLOWED_ENVIRONMENTS = frozenset({"development", "test", "staging", "production"})
+MIN_CONTEXT_SIGNING_SECRET_LENGTH = 32
+
 
 def is_unconfigured_secret(value: str) -> bool:
     """Recognize empty values and common sample/template values, not real keys."""
     value = value.strip().lower()
     return not value or bool(re.fullmatch(
-        r"(?:<[^>]+>|\$\{[^}]+\}|(?:whsec_)?(?:x{3,}|your[-_ ].+|change[-_ ]?me|"
-        r"replace[-_ ]?me|placeholder|example|dummy|todo|test[-_]secret))",
+        # Optional provider prefix followed only by a sample/template shape
+        # (ellipsis, <...>, ${...}, xxx, your-*, change-me, ...).
+        r"(?:whsec_)?(?:[.\u2026]+|<[^>]*>|\$\{[^}]*\}|x{3,}|your[-_ ].+|change[-_ ]?me|"
+        r"replace[-_ ]?me|placeholder|example|dummy|todo|test[-_]secret)",
         value,
     ))
 
@@ -47,9 +52,20 @@ class Settings(BaseSettings):
     supabase_jwt_algorithm: Literal["ES256", "RS256"] = "ES256"
     public_signup_enabled: bool | None = None
 
+    @field_validator("environment", mode="after")
+    @classmethod
+    def _validate_environment(cls, value: str) -> str:
+        # Exact allow-list: a typo ("prod"), stray whitespace or a blank value must
+        # fail startup rather than silently select the non-production policy.
+        if value not in ALLOWED_ENVIRONMENTS:
+            raise ValueError(
+                "ENVIRONMENT must be exactly one of: " + ", ".join(sorted(ALLOWED_ENVIRONMENTS))
+            )
+        return value
+
     @property
     def is_production(self) -> bool:
-        return self.environment.strip().lower() == "production"
+        return self.environment == "production"
 
     @property
     def signup_enabled(self) -> bool:
@@ -78,6 +94,11 @@ class Settings(BaseSettings):
             raise ValueError(f"Production requires configured secrets: {', '.join(invalid)}")
         if len(self.supabase_jwt_secret.strip()) < 32:
             raise ValueError("SUPABASE_JWT_SECRET must contain at least 32 characters")
+        if len(self.atlas_context_signing_secret.strip()) < MIN_CONTEXT_SIGNING_SECRET_LENGTH:
+            raise ValueError(
+                "ATLAS_CONTEXT_SIGNING_SECRET must contain at least "
+                f"{MIN_CONTEXT_SIGNING_SECRET_LENGTH} characters"
+            )
         seen = {self.aethos_hermes_tool_token.strip()} if self.aethos_hermes_tool_token else set()
         for name, value in required.items():
             if value.strip() in seen:
