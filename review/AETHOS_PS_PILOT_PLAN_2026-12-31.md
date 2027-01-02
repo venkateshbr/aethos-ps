@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | **v2, 2027-01-01.** v1 (2026-12-31) revised after owner decisions and the Vastu, Prahari and Aksha reviews on PR #670 |
+| Version | **v2.1, 2027-01-02.** Owner override: the pilot is a controlled test-data pilot; DEC-41 decided for the pilot (see §1, §2). v2 (2027-01-01) folded in owner decisions and the Vastu, Prahari and Aksha reviews |
 | Owner | Vishwa (orchestration) · Venk (approval) |
 | Epic | #669 |
 | Built on | `AETHOS_PS_PLATFORM_REVIEW_2026-12-18.md`, `AETHOS_PS_FUNCTIONAL_REVIEW_2026-12-18.md`, both implementation plans, `AETHOS_PS_DECISIONS_AND_DESIGN_REGISTER_2026-12-24.md`, `ISSUE_RECONCILIATION_2026-12-25.md`, W0 findings on #669 (Sthira, Dhruva, Nethra, Prahari, Aksha) |
@@ -15,26 +15,31 @@ The December plans cover the whole programme (FA–FL, WS-A–WS-H). This plan c
 
 | # | Decision | Chosen | Consequence for the gate |
 |---|---|---|---|
-| P-1 | Pilot data | **One real firm, single tenant, only after every gate passes** | Hold rule §2 applies |
+| P-1 | Pilot data | **Revised 2027-01-02: controlled pilot with test data only, no real firm data.** Production with real data follows only after the pilot is functionally signed off | Two phases, §2 |
 | P-2 | Environment (#668) | **Promote the current Supabase project (`glcljucaayeesvrsjths`) to production** | Adds the promotion and purge attestation (G0.3). Reviewers recommended a new project; this plan makes promotion demonstrably safe instead |
 | P-3 | Payments | **Stripe card payments on** | Adds #371, #502, #506, #514, #95, #637, #679 |
 | P-4 | Nous AI | **On, including AI PDF/image extraction** | Adds #498, #681, #683, #684, #507, #659, #531, #660 |
 | P-5 | Billing scope | **T&M plus capped T&M; two named approvers** | Adds #675 (cap headroom) and #672 (maker-checker; DEC-37 resolved as (a) for the pilot) |
 | P-6 | Team builds in parallel lanes | **Approved** (Venk asked for a team implementation plan). Pilot-scope exception to DEC-03 and DEC-04 only; both stand for the wider programme | §5 ordering |
-| P-7 | Model provider (DEC-41) | **Open.** Register says "deferred, free first". The gate requires option (b) before real data reaches any model | #683 blocks admission until confirmed |
+| P-7 | Model provider (DEC-41) | **Decided for the pilot, 2027-01-02: option (a).** Nous stays on the ChatGPT subscription (openai-codex); the API's free-first chain stays. Venk overrides Prahari's provider requirement because the pilot uses test data only and is not production. **Must be re-decided before the production phase** | #683 moves from the pilot gate to the production gate |
 
 Out of scope for the pilot: fixed-fee, milestone and retainer billing; expense GL and reimbursement (FF); statutory tax returns (FG3); bank feeds (FL); platform-admin plane (WS-E); long-term agent memory (WS-D D4/D5); autonomy above L2; multi-currency (unless the firm needs it, which adds #638 and #639).
 
-## 2. Hold rule
+## 2. Phases and hold rule
 
-No real firm data of any kind (imports, uploads, invites, prompts, extraction, outbound email or payments) until **all** of:
+**Phase 1: Controlled pilot (test data).** Runs on `aethos.ishirock.tech` with synthetic test tenants only. Gates G0–G4 apply, **except #683** (provider allowlist), which moves to phase 2 under the DEC-41 override. The pilot ends with a **functional sign-off** by Venk (G4 acceptance by Aksha, PRD criteria by Nethra).
 
-1. G0–G3 exit evidence posted on each issue and checked off on #669.
-2. Aksha signs G4 acceptance.
-3. Prahari signs the **exact** release SHA and image digests, environment, config and scope.
-4. Venk gives the admission go (G5).
+Phase 1 rule: **no real firm or personal data** goes into the pilot, whether imports, uploads, invites of real firm staff, prompts or extraction. Test documents must be synthetic. Anyone loading pilot data is told this in writing, because the pilot's model chain (ChatGPT subscription; OpenRouter free models first) is not approved for real data.
 
-An early G1 PASS is containment only, not admission. Any change to build, schema, auth, routing or model provider after sign-off reruns the affected evidence.
+**Phase 2: Production (real data).** Nothing deploys to production with real data until all of:
+
+1. Phase 1 functional sign-off by Venk.
+2. DEC-41 re-decided and #683 implemented for every model path (Hermes, basic runtime, extraction, workers).
+3. G0–G4 evidence re-run on the production release and environment; Aksha acceptance.
+4. Prahari signs the **exact** release SHA and image digests, environment, config and scope.
+5. Venk gives the admission go (G5).
+
+Any change to build, schema, auth, routing or model provider after sign-off reruns the affected evidence.
 
 ## 3. Verified state (2026-12-31 to 2027-01-01)
 
@@ -85,7 +90,7 @@ An early G1 PASS is containment only, not admission. Any change to build, schema
 | Issue | Item | Build |
 |---|---|---|
 | #659, #531, #660, #661 | **One tested Hermes boundary:** A2 runtime lockdown (pinned; no host memory, search, skill authoring or generic tools; approved MCP tool names only; read-only versioned skills; purge old profile state), A3 `store:false` with Aethos-owned turn context, A4 masking, A5 nginx block. Hermes stays dark for real data until all four pass together | Sutra (#659), Karya (#531, #660), Sthira (#661) |
-| #683 | Approved provider allowlist for **all** real-data model calls (Hermes, basic runtime, extraction, workers); no free fallback | Sutra + Karya |
+| #683 | **Phase 2 only (DEC-41 override 2027-01-02).** Approved provider allowlist for all real-data model calls; no free fallback | Sutra + Karya |
 | #498, #681 | Scanned-document masking; upload hardening (caps, validation, malware scan, private storage) | Karya + Sthira |
 | #684, #536, #615 | Bounded Nous: one authorization model, turn-bound tool sessions, injection defences, drafts only | Sutra + Karya |
 | #662 | Remove committed credentials; rotate | Prahari |
@@ -152,7 +157,7 @@ Single ordered list. Items on the same line can run in parallel. Arrows are hard
 
 ```
 W1  #630 inventory ─► migration versions assigned (Dhruva) ─► #658 fixed ─► first migration-enabled deploy (pinned SHA)
-    #655 · #662 · #661 · #666 PITR/backup check · #667 · #683 provider policy (after P-7)
+    #655 · #662 · #661 · #666 PITR/backup check · #667
     #659 + #531 + #660 (one Hermes boundary) · #671/#665 · #664/#673 · #663 · #680 · #477
 W2  G0.3 promotion (needs #666 backup, #630, #658) ─► new dev project ─► #619/#620 CI on dev
     #378/#505 · #681/#498 · #684/#536/#615 · #503/#682 · #569 · #564
@@ -162,7 +167,8 @@ W3  #644 ─► #635 ─► #636 ─► #675 ─► #516/#649
     #678 · #677 · #517 · #567/#507 · #648 · #643 · #508
     Stripe chain: #502 ─► #371 ─► #679 ─► #637 ; #95/#514 config
 W4  G4 disposable acceptance ─► prod read-only smoke ─► Prahari release sign-off ─► G5 Venk admission
-W5  post-pilot: remaining FB/FC, WS-B/C/D/E/F per DEC-04
+W5  phase 2 production: DEC-41 re-decided ─► #683 ─► production re-run of G0–G4 ─► Prahari sign-off ─► G5
+W6  post-launch: remaining FB/FC, WS-B/C/D/E/F per DEC-04
 ```
 
 **Shared files and contracts: one owner, serial merges**
